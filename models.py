@@ -28,6 +28,7 @@ class Listing:
     bids: Optional[int] = None
     time_left: str = ""
     end_time_epoch: Optional[int] = None
+    remaining_seconds: Optional[int] = None
     thumbnail_url: str = ""
     category: str = ""
     keyword: str = ""
@@ -43,6 +44,7 @@ class Listing:
     condition_label: str = "✅ Bình thường / Cần kiểm tra"
     condition_summary: str = ""
     description_excerpt: str = ""
+    is_closing_soon: bool = False
     is_price_drop: bool = False
     previous_price_jpy: Optional[int] = None
     previous_price_vnd: Optional[int] = None

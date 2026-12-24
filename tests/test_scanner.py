@@ -190,6 +190,47 @@ class TestStorage(unittest.TestCase):
             self.assertEqual(removed, 1)
             self.assertEqual(storage2.records, {})
 
+    def test_closing_soon_re_alerts_once_under_12h(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "seen_items.json"
+            storage = SeenStorage(path)
+            t0 = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
+            end_epoch = int((t0 + timedelta(hours=30)).timestamp())
+
+            # First scan (30h left): notified as normal new item
+            auction = Listing(
+                "x999",
+                "yahoo",
+                "SONY DSC-RX100M3",
+                "https://page.auctions.yahoo.co.jp/jp/auction/x999",
+                25000,
+                end_time_epoch=end_epoch,
+            )
+            first = storage.evaluate_listings([auction], 161.0, closing_soon_hours=12.0, now=t0)
+            self.assertEqual(len(first), 1)
+            self.assertFalse(first[0].is_closing_soon)
+            storage.mark_notified(first, now=t0)
+
+            # 10h later (20h left): NOT re-notified
+            later_20h = storage.evaluate_listings(
+                [auction], 161.0, closing_soon_hours=12.0, now=t0 + timedelta(hours=10)
+            )
+            self.assertEqual(later_20h, [])
+
+            # 22h later (8h left <= 12h): MUST re-notify as IMPORTANT closing soon!
+            later_8h = storage.evaluate_listings(
+                [auction], 161.0, closing_soon_hours=12.0, now=t0 + timedelta(hours=22)
+            )
+            self.assertEqual(len(later_8h), 1)
+            self.assertTrue(later_8h[0].is_closing_soon)
+            storage.mark_notified(later_8h, now=t0 + timedelta(hours=22))
+
+            # 27h later (3h left): already alerted for closing soon -> do NOT spam again
+            later_3h = storage.evaluate_listings(
+                [auction], 161.0, closing_soon_hours=12.0, now=t0 + timedelta(hours=27)
+            )
+            self.assertEqual(later_3h, [])
+
 
 class TestScrapersAndNotifier(unittest.TestCase):
     def test_yahoo_html_parser(self) -> None:

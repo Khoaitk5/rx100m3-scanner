@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 
 COLOR_NORMAL = 0x2ECC71  # Green for working / normal listings
 COLOR_JUNK = 0xE67E22  # Orange-red for Junk / defective listings
+COLOR_CLOSING_SOON = 0xED4245  # Bright Red for IMPORTANT closing-soon auctions (<= 12h)
 COLOR_ALERT = 0xE74C3C  # Red for scraper error / CAPTCHA alerts
 
 MAX_TITLE_LEN = 250
@@ -38,9 +39,18 @@ def _truncate(text: str, max_len: int) -> str:
 
 def build_listing_embed(listing: Listing, exchange_rate: float) -> dict:
     """Build a Discord Embed payload for a single camera listing."""
-    color = COLOR_JUNK if listing.is_junk else COLOR_NORMAL
+    if listing.is_closing_soon:
+        color = COLOR_CLOSING_SOON
+    elif listing.is_junk:
+        color = COLOR_JUNK
+    else:
+        color = COLOR_NORMAL
 
-    if listing.is_price_drop:
+    if listing.is_closing_soon and listing.is_price_drop:
+        prefix = f"🚨 [IMPORTANT • SẮP HẾT GIỜ • GIẢM -{listing.price_drop_pct:.1f}%] "
+    elif listing.is_closing_soon:
+        prefix = "🚨 [IMPORTANT • SẮP HẾT GIỜ BID] "
+    elif listing.is_price_drop:
         prefix = f"📉 [GIẢM -{listing.price_drop_pct:.1f}%] "
     else:
         prefix = "🆕 "
@@ -50,7 +60,11 @@ def build_listing_embed(listing: Listing, exchange_rate: float) -> dict:
     if listing.source == "mercari":
         author_name = "🛒 Mercari Japan"
     elif listing.source == "yahoo":
-        author_name = "🔨 Yahoo Auctions Japan"
+        author_name = (
+            "🚨 IMPORTANT • Yahoo Auctions Japan (Sắp hết giờ!)"
+            if listing.is_closing_soon
+            else "🔨 Yahoo Auctions Japan"
+        )
     else:
         author_name = listing.source_display_name
 
@@ -105,6 +119,8 @@ def build_listing_embed(listing: Listing, exchange_rate: float) -> dict:
             time_text = f"<t:{listing.end_time_epoch}:R>"
         else:
             time_text = listing.time_left.strip() or "Không rõ"
+        if listing.is_closing_soon:
+            time_text = f"🚨 **{time_text}** — SẮP ĐÓNG!"
         fields.append(
             {"name": "📊 Số lượt bid (入札)", "value": bids_text, "inline": True}
         )
@@ -148,6 +164,12 @@ def build_listing_embed(listing: Listing, exchange_rate: float) -> dict:
         },
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+
+    if listing.is_closing_soon:
+        embed["description"] = (
+            "🔥 **IMPORTANT — PHIÊN ĐẤU GIÁ SẮP KẾT THÚC!**\n"
+            "Máy vẫn đang nằm trong ngưỡng giá & đạt điều kiện tình trạng."
+        )
 
     if listing.thumbnail_url and listing.thumbnail_url.startswith(("http://", "https://")):
         embed["thumbnail"] = {"url": listing.thumbnail_url}
@@ -244,30 +266,60 @@ class DiscordNotifier:
     def send_listings(
         self, listings: Sequence[Listing], exchange_rate: float
     ) -> List[Listing]:
-        """Send listings in batches and return the subset successfully sent."""
+        """Send listings in batches (closing-soon IMPORTANT items first) and return sent subset."""
         if not listings:
             return []
 
+        # Prioritize urgent closing-soon auctions first (soonest end time first)
+        ordered = sorted(
+            listings,
+            key=lambda it: (
+                0 if it.is_closing_soon else 1,
+                it.end_time_epoch if it.end_time_epoch is not None else 9_999_999_999,
+                it.price_jpy,
+            ),
+        )
+
         sent_listings: List[Listing] = []
-        total_batches = (len(listings) + self.batch_size - 1) // self.batch_size
+        total_batches = (len(ordered) + self.batch_size - 1) // self.batch_size
 
         for batch_index in range(total_batches):
             start = batch_index * self.batch_size
-            chunk = list(listings[start : start + self.batch_size])
+            chunk = list(ordered[start : start + self.batch_size])
             embeds = [build_listing_embed(item, exchange_rate) for item in chunk]
 
             payload: dict = {"embeds": embeds}
             if batch_index == 0:
-                new_count = sum(1 for item in listings if not item.is_price_drop)
-                drop_count = sum(1 for item in listings if item.is_price_drop)
+                urgent_count = sum(1 for item in ordered if item.is_closing_soon)
+                new_count = sum(
+                    1
+                    for item in ordered
+                    if not item.is_price_drop and not item.is_closing_soon
+                )
+                drop_count = sum(1 for item in ordered if item.is_price_drop)
                 summary_parts = []
+                if urgent_count:
+                    summary_parts.append(f"🚨 **{urgent_count} máy SẮP HẾT GIỜ BID (IMPORTANT)**")
                 if new_count:
                     summary_parts.append(f"**{new_count}** tin mới")
                 if drop_count:
                     summary_parts.append(f"**{drop_count}** tin giảm giá ≥ 5%")
-                payload["content"] = (
-                    f"📷 **Tìm thấy {' & '.join(summary_parts)} phù hợp!**"
-                )
+
+                if urgent_count > 0:
+                    mention_prefix = (
+                        f"<@{self.mention_user_id}> " if self.mention_user_id else ""
+                    )
+                    payload["content"] = (
+                        f"{mention_prefix}🚨 **IMPORTANT!** Tìm thấy {' • '.join(summary_parts)}!"
+                    )
+                    if self.mention_user_id:
+                        payload["allowed_mentions"] = {
+                            "users": [self.mention_user_id]
+                        }
+                else:
+                    payload["content"] = (
+                        f"📷 **Tìm thấy {' & '.join(summary_parts)} phù hợp!**"
+                    )
 
             ok = self._post_payload(payload)
             if ok:

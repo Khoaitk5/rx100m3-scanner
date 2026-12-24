@@ -84,6 +84,7 @@ jobs:
           MAX_PRICE_VND: ${{ inputs.max_price_vnd || vars.MAX_PRICE_VND || '5000000' }}
           HIDE_JUNK: ${{ (github.event_name == 'workflow_dispatch' && inputs.hide_junk != 'default' && inputs.hide_junk) || vars.HIDE_JUNK || 'true' }}
           KEYWORDS: ${{ inputs.keywords || vars.KEYWORDS || 'rx100m3' }}
+          CLOSING_SOON_HOURS: ${{ vars.CLOSING_SOON_HOURS || '12' }}
         run: python main.py
 
       - name: Commit and push updated data/seen_items.json

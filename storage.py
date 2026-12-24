@@ -96,33 +96,57 @@ class SeenStorage:
             )
         return len(removed_keys)
 
+    @staticmethod
+    def _is_closing_soon(
+        item: Listing, closing_soon_hours: float, now_epoch: int
+    ) -> bool:
+        """Return True if a Yahoo Auction listing is within the closing-soon window."""
+        if item.source != "yahoo" or closing_soon_hours <= 0:
+            return False
+        remaining: Optional[int] = None
+        if item.end_time_epoch is not None:
+            remaining = item.end_time_epoch - now_epoch
+        elif item.remaining_seconds is not None:
+            remaining = item.remaining_seconds
+        if remaining is None:
+            return False
+        return 0 < remaining <= int(closing_soon_hours * 3600)
+
     def evaluate_listings(
         self,
         listings: Iterable[Listing],
         exchange_rate: float,
         drop_threshold_pct: float = 5.0,
+        closing_soon_hours: float = 12.0,
         now: Optional[datetime] = None,
     ) -> List[Listing]:
-        """Return only brand-new listings or listings with price drop >= threshold."""
+        """Return new listings, >= 5% price drops, or eligible Yahoo auctions closing within threshold."""
         current = now or _utc_now()
         now_iso = current.isoformat()
+        now_epoch = int(current.timestamp())
         to_notify: List[Listing] = []
 
         for item in listings:
             key = item.unique_key
             existing = self.records.get(key)
+            closing_soon = self._is_closing_soon(item, closing_soon_hours, now_epoch)
 
             if existing is None:
-                # Brand-new item
+                # Brand-new item (may already be closing soon!)
                 item.is_price_drop = False
                 item.previous_price_jpy = None
                 item.previous_price_vnd = None
                 item.price_drop_pct = 0.0
+                item.is_closing_soon = closing_soon
                 to_notify.append(item)
                 continue
 
             # Refresh last_seen_at so active listings are not prematurely pruned
             existing["last_seen_at"] = now_iso
+
+            should_notify = False
+            item.is_price_drop = False
+            item.is_closing_soon = False
 
             old_price = existing.get("last_price_jpy")
             if isinstance(old_price, (int, float)) and old_price > 0:
@@ -136,7 +160,17 @@ class SeenStorage:
                             old_price_int, exchange_rate
                         )
                         item.price_drop_pct = round(drop_pct, 1)
-                        to_notify.append(item)
+                        should_notify = True
+
+            # Urgent closing-soon alert: fire once when an eligible auction enters <= 12h left
+            already_closing_alerted = bool(existing.get("closing_soon_notified", False))
+            if closing_soon:
+                item.is_closing_soon = True
+                if not already_closing_alerted:
+                    should_notify = True
+
+            if should_notify:
+                to_notify.append(item)
 
         return to_notify
 
@@ -155,6 +189,11 @@ class SeenStorage:
                 if isinstance(existing, dict) and existing.get("first_seen_at")
                 else now_iso
             )
+            prev_closing_notified = (
+                bool(existing.get("closing_soon_notified", False))
+                if isinstance(existing, dict)
+                else False
+            )
             self.records[key] = {
                 "item_id": item.item_id,
                 "source": item.source,
@@ -162,6 +201,7 @@ class SeenStorage:
                 "first_seen_at": first_seen_at,
                 "last_notified_at": now_iso,
                 "last_seen_at": now_iso,
+                "closing_soon_notified": prev_closing_notified or item.is_closing_soon,
             }
 
     def save(self) -> None:

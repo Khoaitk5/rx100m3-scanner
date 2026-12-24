@@ -68,6 +68,7 @@ class Settings:
     keywords: List[str]
     fallback_jpy_vnd_rate: float
     price_drop_threshold_pct: float
+    closing_soon_hours: float
     seen_retention_days: int
     seen_items_path: Path
     request_timeout_sec: int
@@ -103,6 +104,9 @@ def load_settings(env_file: Path | None = None) -> Settings:
         ),
         price_drop_threshold_pct=_parse_float(
             os.getenv("PRICE_DROP_THRESHOLD_PCT"), default=5.0
+        ),
+        closing_soon_hours=_parse_float(
+            os.getenv("CLOSING_SOON_HOURS"), default=12.0
         ),
         seen_retention_days=_parse_int(os.getenv("SEEN_RETENTION_DAYS"), default=30),
         seen_items_path=seen_items_path,

@@ -97,8 +97,8 @@ def format_remaining_seconds(seconds: float | int | None) -> str:
 
 def _parse_end_time_and_left(
     left_time_raw: Any, end_time_raw: Any
-) -> Tuple[str, Optional[int]]:
-    """Compute formatted time_left and Unix epoch timestamp from Yahoo's leftTime/endTime."""
+) -> Tuple[str, Optional[int], Optional[int]]:
+    """Compute formatted time_left, Unix end_epoch, and remaining_seconds from Yahoo's leftTime/endTime."""
     end_epoch: Optional[int] = None
     if isinstance(end_time_raw, str) and end_time_raw.strip():
         try:
@@ -109,22 +109,26 @@ def _parse_end_time_and_left(
         except ValueError:
             pass
 
+    remaining_sec: Optional[int] = None
     time_left = ""
     if left_time_raw is not None and str(left_time_raw).strip() != "":
         if isinstance(left_time_raw, (int, float)):
-            time_left = format_remaining_seconds(left_time_raw)
+            remaining_sec = int(float(left_time_raw))
+            time_left = format_remaining_seconds(remaining_sec)
         else:
             raw_str = str(left_time_raw).strip()
             try:
-                time_left = format_remaining_seconds(float(raw_str))
+                remaining_sec = int(float(raw_str))
+                time_left = format_remaining_seconds(remaining_sec)
             except ValueError:
                 time_left = raw_str
 
-    if not time_left and end_epoch is not None:
-        remaining = end_epoch - int(datetime.now(timezone.utc).timestamp())
-        time_left = format_remaining_seconds(remaining)
+    if remaining_sec is None and end_epoch is not None:
+        remaining_sec = end_epoch - int(datetime.now(timezone.utc).timestamp())
+    if not time_left and remaining_sec is not None:
+        time_left = format_remaining_seconds(remaining_sec)
 
-    return time_left, end_epoch
+    return time_left, end_epoch, remaining_sec
 
 
 def _extract_category_path(raw: Dict[str, Any]) -> str:
@@ -375,7 +379,7 @@ def _parse_next_data_search(
                 shipping = str(raw.get("shipping") or "")
 
         # Remaining bid time & Unix end timestamp
-        time_left, end_epoch = _parse_end_time_and_left(
+        time_left, end_epoch, remaining_sec = _parse_end_time_and_left(
             raw.get("leftTime") or raw.get("remainingTime") or raw.get("timeLeft"),
             raw.get("endTime"),
         )
@@ -395,6 +399,7 @@ def _parse_next_data_search(
                 bids=bids,
                 time_left=time_left,
                 end_time_epoch=end_epoch,
+                remaining_seconds=remaining_sec,
                 thumbnail_url=thumb,
                 category=category,
                 official_condition=official_condition,
@@ -453,6 +458,7 @@ def parse_yahoo_detail_html(html: str) -> Dict[str, Any]:
         "category": "",
         "time_left": "",
         "end_time_epoch": None,
+        "remaining_seconds": None,
     }
 
     script = soup.find("script", id="__NEXT_DATA__")
@@ -486,11 +492,12 @@ def parse_yahoo_detail_html(html: str) -> Dict[str, Any]:
                         result["description"] = desc_raw.strip()
 
                 result["category"] = _extract_category_path(detail)
-                time_left, end_epoch = _parse_end_time_and_left(
+                time_left, end_epoch, remaining_sec = _parse_end_time_and_left(
                     detail.get("leftTime"), detail.get("endTime")
                 )
                 result["time_left"] = time_left
                 result["end_time_epoch"] = end_epoch
+                result["remaining_seconds"] = remaining_sec
                 return result
         except (json.JSONDecodeError, AttributeError):
             pass
@@ -604,6 +611,8 @@ class YahooAuctionsScraper:
                         item.time_left = details["time_left"]
                     if details["end_time_epoch"] and not item.end_time_epoch:
                         item.end_time_epoch = details["end_time_epoch"]
+                    if details["remaining_seconds"] is not None and item.remaining_seconds is None:
+                        item.remaining_seconds = details["remaining_seconds"]
                 except Exception as exc:
                     logger.warning(
                         "Không đọc được mô tả Yahoo %s: %s", item.item_id, exc

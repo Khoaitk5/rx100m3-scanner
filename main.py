@@ -148,11 +148,12 @@ def execute_scan(
         hide_junk=cfg.hide_junk,
     )
 
-    # 6. Anti-spam pre-filter: only inspect detail pages for NEW or >= 5% price-drop candidates
+    # 6. Anti-spam pre-filter: NEW, >= 5% price drop, or closing-soon Yahoo auctions (<= 12h)
     candidates = storage.evaluate_listings(
         filtered,
         exchange_rate=fx.rate,
         drop_threshold_pct=cfg.price_drop_threshold_pct,
+        closing_soon_hours=cfg.closing_soon_hours,
     )
 
     # 7. Stage-2 detail-page enrichment (fetch real product description & exact condition)
