@@ -60,6 +60,7 @@ class Settings:
     discord_bot_token: str
     discord_guild_id: Optional[int]
     discord_channel_id: Optional[int]
+    discord_mention_user_id: str
     scanner_enabled: bool
     scan_interval_hours: int
     max_price_vnd: int
@@ -91,6 +92,7 @@ def load_settings(env_file: Path | None = None) -> Settings:
         discord_bot_token=os.getenv("DISCORD_BOT_TOKEN", "").strip(),
         discord_guild_id=_parse_optional_int(os.getenv("DISCORD_GUILD_ID")),
         discord_channel_id=_parse_optional_int(os.getenv("DISCORD_CHANNEL_ID")),
+        discord_mention_user_id=os.getenv("DISCORD_MENTION_USER_ID", "").strip(),
         scanner_enabled=_parse_bool(os.getenv("SCANNER_ENABLED"), default=True),
         scan_interval_hours=_parse_int(os.getenv("SCAN_INTERVAL_HOURS"), default=5),
         max_price_vnd=_parse_int(os.getenv("MAX_PRICE_VND"), default=5_000_000),

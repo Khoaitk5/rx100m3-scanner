@@ -79,6 +79,7 @@ jobs:
       - name: Run camera scanner
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_MENTION_USER_ID: ${{ vars.DISCORD_MENTION_USER_ID || '' }}
           SCANNER_ENABLED: ${{ (github.event_name == 'workflow_dispatch' && 'true') || vars.SCANNER_ENABLED || 'true' }}
           MAX_PRICE_VND: ${{ inputs.max_price_vnd || vars.MAX_PRICE_VND || '5000000' }}
           HIDE_JUNK: ${{ (github.event_name == 'workflow_dispatch' && inputs.hide_junk != 'default' && inputs.hide_junk) || vars.HIDE_JUNK || 'true' }}

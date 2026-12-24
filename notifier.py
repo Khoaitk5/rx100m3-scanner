@@ -165,6 +165,7 @@ class DiscordNotifier:
         batch_sleep_sec: float = DEFAULT_BATCH_SLEEP_SEC,
         timeout: float = 15.0,
         dry_run: bool = False,
+        mention_user_id: str = "",
         client: httpx.Client | None = None,
     ) -> None:
         self.webhook_url = webhook_url.strip()
@@ -172,6 +173,7 @@ class DiscordNotifier:
         self.batch_sleep_sec = batch_sleep_sec
         self.timeout = timeout
         self.dry_run = dry_run
+        self.mention_user_id = mention_user_id.strip()
         self._client = client
 
     def _post_payload(self, payload: dict) -> bool:
@@ -308,3 +310,37 @@ class DiscordNotifier:
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
         return self._post_payload({"embeds": [embed]})
+
+    def send_completion_notice(
+        self,
+        total_scraped: int,
+        total_notified: int,
+        exchange_rate: float,
+        source_errors_count: int = 0,
+    ) -> bool:
+        """Tag the configured Discord user when a scan run finishes."""
+        if not self.mention_user_id:
+            return False
+
+        mention = f"<@{self.mention_user_id}>"
+        error_note = (
+            f" • ⚠️ {source_errors_count} lỗi sàn"
+            if source_errors_count > 0
+            else ""
+        )
+        if total_notified > 0:
+            content = (
+                f"{mention} ✅ **Quét xong!** Đã gửi **{total_notified}** tin phù hợp "
+                f"(đã quét {total_scraped} tin • tỷ giá `1 JPY ≈ {exchange_rate:.2f} VND`{error_note})."
+            )
+        else:
+            content = (
+                f"{mention} ✅ **Quét xong!** Hiện chưa có tin mới hoặc giảm giá ≥ 5% phù hợp "
+                f"(đã quét {total_scraped} tin • tỷ giá `1 JPY ≈ {exchange_rate:.2f} VND`{error_note})."
+            )
+
+        payload = {
+            "content": content,
+            "allowed_mentions": {"users": [self.mention_user_id]},
+        }
+        return self._post_payload(payload)

@@ -89,6 +89,7 @@ def execute_scan(
     notifier = DiscordNotifier(
         webhook_url=cfg.discord_webhook_url,
         dry_run=cfg.dry_run,
+        mention_user_id=cfg.discord_mention_user_id,
     )
     mercari_scraper = MercariScraper(
         timeout_sec=cfg.request_timeout_sec,
@@ -177,6 +178,15 @@ def execute_scan(
 
     # 9. Save updated seen_items.json
     storage.save()
+
+    # 10. Tag user on Discord upon run completion (if DISCORD_MENTION_USER_ID is set)
+    if cfg.discord_mention_user_id:
+        notifier.send_completion_notice(
+            total_scraped=len(unique_raw),
+            total_notified=notified_count,
+            exchange_rate=fx.rate,
+            source_errors_count=len(source_errors),
+        )
 
     logger.info(
         "=== Hoàn tất đợt quét | Đã quét: %d | Đạt lọc sơ bộ: %d | Đã báo Discord: %d | Lỗi sàn: %d | Tỷ giá: 1 JPY = %.2f VND (%s) ===",
