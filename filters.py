@@ -1,4 +1,4 @@
-"""Smart filtering for camera bodies, accessory removal, junk tagging, and price cap."""
+"""Smart filtering for camera bodies, accessory removal, junk detection, and description analysis."""
 
 from __future__ import annotations
 
@@ -12,8 +12,9 @@ from models import Listing
 
 logger = logging.getLogger(__name__)
 
-# Complete accessory blacklist from requirements
+# Complete accessory blacklist (Japanese + English), including LCD screen protectors & parts
 ACCESSORY_BLACKLIST: Tuple[str, ...] = (
+    # Core requested blacklist
     "バッテリー",
     "NP-BX1",
     "充電器",
@@ -30,24 +31,124 @@ ACCESSORY_BLACKLIST: Tuple[str, ...] = (
     "元箱のみ",
     "ケーブル",
     "アダプター",
+    # LCD protectors / films / sheets / stickers (JP & EN)
+    "液晶保護",
+    "保護シート",
+    "液晶フィルム",
+    "液晶シート",
+    "液晶ガード",
+    "画面保護",
+    "モニター保護",
+    "強化ガラス",
+    "フィルム",
+    "シート",
+    "プロテクター",
+    "アンチグレア",
+    "ブルーライト",
+    "反射防止",
+    "傷防止",
+    "スキンシール",
+    "ステッカー",
+    "デカール",
+    "貼り革",
+    "SCREEN PROTECTOR",
+    "TEMPERED GLASS",
+    "PROTECTIVE FILM",
+    "LCD PROTECTOR",
+    "LCD FILM",
+    "GLASS FILM",
+    # Cases, pouches, grips, caps, filters, chargers, manuals, boxes, spare parts
+    "AG-R2",
+    "LCJ-RX",
+    "BC-TRX",
+    "ACC-TRBX",
+    "チャージャー",
+    "ポーチ",
+    "バッグ",
+    "レンズキャップ",
+    "レンズフード",
+    "レンズフィルター",
+    "フィルターアダプター",
+    "三脚",
+    "自撮り棒",
+    "リモコン",
+    "SDカード",
+    "メモリーカード",
+    "ガイドブック",
+    "マニュアル",
+    "カタログ",
+    "パンフレット",
+    "取扱説明書",
+    "パーツ",
+    "修理部品",
+    "フレキシブル",
+    "液晶パネル",
+    "レンズユニット",
+    "ホットシュー",
+    "CAMERA CASE",
+    "POUCH",
+    "STRAP",
+    "BATTERY",
+    "CHARGER",
+    "GRIP",
+    "HOUSING",
+    "MANUAL",
+    "BOX ONLY",
+    "EMPTY BOX",
 )
 
-# Keywords that almost always represent standalone accessories / non-camera items
+# Keywords that almost always indicate a non-camera / standalone accessory / empty box
 STRICT_ACCESSORY_KEYWORDS: Tuple[str, ...] = (
     "NP-BX1",
     "VCT-SGR1",
     "MPK-URX100A",
+    "AG-R2",
+    "LCJ-RX",
+    "BC-TRX",
+    "ACC-TRBX",
     "ハウジング",
     "元箱のみ",
     "箱のみ",
     "空箱",
+    "カメラ無し",
+    "カメラなし",
+    "本体無し",
+    "本体なし",
     "取説のみ",
     "説明書のみ",
     "バッテリーのみ",
     "ケースのみ",
+    "保護シート",
+    "液晶保護",
+    "液晶フィルム",
+    "液晶シート",
+    "液晶ガード",
+    "保護フィルム",
+    "ガラスフィルム",
+    "強化ガラス",
+    "プロテクター",
+    "アンチグレア",
+    "ブルーライトカット",
+    "スキンシール",
+    "貼り革",
+    "ガイドブック",
+    "カタログ",
+    "パンフレット",
+    "修理部品",
+    "液晶パネル",
+    "レンズユニット",
+    "フレキシブル",
+    "SCREEN PROTECTOR",
+    "TEMPERED GLASS",
+    "PROTECTIVE FILM",
+    "LCD PROTECTOR",
+    "LCD FILM",
+    "GLASS FILM",
+    "BOX ONLY",
+    "EMPTY BOX",
 )
 
-# Words indicating the listing is FOR a camera rather than being the camera itself
+# Words indicating the listing is FOR a camera rather than being the camera body itself
 STANDALONE_ACCESSORY_INDICATORS: Tuple[str, ...] = (
     "用",
     "専用",
@@ -58,9 +159,12 @@ STANDALONE_ACCESSORY_INDICATORS: Tuple[str, ...] = (
     "単品",
     "社外品",
     "純正品のみ",
+    "FOR SONY",
+    "FOR RX100",
+    "COMPATIBLE",
 )
 
-# Junk / defective item keywords
+# Junk / defective / untested item keywords (for titles)
 JUNK_KEYWORDS: Tuple[str, ...] = (
     "ジャンク",
     "部品取り",
@@ -68,12 +172,101 @@ JUNK_KEYWORDS: Tuple[str, ...] = (
     "訳あり",
     "動作未確認",
     "電源入らず",
+    "電源が入らない",
+    "電源が入りません",
+    "電源不可",
     "破損",
     "現状品",
+    "現状渡し",
+    "不動",
+    "故障",
+    "撮影不可",
+    "起動不可",
+    "起動しない",
+    "レンズエラー",
+    "液晶割れ",
+    "画面割れ",
+    "水没",
+    "通電のみ",
+    "通電確認のみ",
+    "JUNK",
+    "FOR PARTS",
+    "NOT WORKING",
+    "BROKEN",
+    "DEFECTIVE",
+)
+
+# Additional strong junk indicators when scanning full descriptions
+DESCRIPTION_JUNK_KEYWORDS: Tuple[str, ...] = (
+    "ジャンク",
+    "部品取り",
+    "難あり",
+    "訳あり",
+    "動作未確認",
+    "電源入らず",
+    "電源が入らない",
+    "電源が入りません",
+    "起動しない",
+    "起動しません",
+    "起動不可",
+    "撮影不可",
+    "撮影できません",
+    "撮影できない",
+    "シャッター切れません",
+    "シャッターが切れない",
+    "レンズエラー",
+    "レンズが出ない",
+    "レンズが戻らない",
+    "レンズが収納されない",
+    "液晶割れ",
+    "画面割れ",
+    "液晶が映らない",
+    "画面が映らない",
+    "水没",
+    "不動品",
+    "通電のみ",
+    "通電確認のみ",
+    "現状品",
+    "現状渡し",
+    "故障品",
+    "破損あり",
+    "不具合あり",
+    "不具合があります",
+    "E:62",
+    "E:61",
+)
+
+# Official condition codes/labels that indicate poor / junk condition
+POOR_OFFICIAL_CONDITIONS: Tuple[str, ...] = (
+    "全体的に状態が悪い",
+    "USED80",
+    "POOR",
+)
+
+# Negated defect expressions in Japanese descriptions (e.g., "不具合はありません", "破損なし")
+_NEGATED_DEFECT_RE = re.compile(
+    r"(?:ジャンク|不具合|故障|破損|難|問題|異常|エラー|割れ|水没|カビ|クモリ|曇り)"
+    r"(?:など|等|箇所|点)?(?:は|も|が)?(?:一切|全く|特に|ほとんど)?(?:ありませ|ございませ|なく|ない|無し|なし|見られませ|見受けられませ|確認されませ)"
 )
 
 LABEL_JUNK = "⚠️ JUNK / LỖI"
 LABEL_NORMAL = "✅ Bình thường / Cần kiểm tra"
+
+# Official Japanese condition mapping -> Vietnamese
+OFFICIAL_CONDITION_VI: dict[str, str] = {
+    "新品、未使用": "Mới nguyên chưa dùng",
+    "NEW": "Mới nguyên chưa dùng",
+    "未使用に近い": "Gần như mới",
+    "USED10": "Gần như mới",
+    "目立った傷や汚れなし": "Đẹp, không xước đáng kể",
+    "USED20": "Đẹp, không xước đáng kể",
+    "やや傷や汚れあり": "Có trầy xước nhẹ",
+    "USED40": "Có trầy xước nhẹ",
+    "傷や汚れあり": "Có vết trầy xước rõ",
+    "USED60": "Có vết trầy xước rõ",
+    "全体的に状態が悪い": "Tình trạng kém / hư hại nặng",
+    "USED80": "Tình trạng kém / hư hại nặng",
+}
 
 # Category filtering signals when marketplace provides category metadata
 DIGITAL_CAMERA_CATEGORY_KEYWORDS: Tuple[str, ...] = (
@@ -93,28 +286,61 @@ NON_CAMERA_CATEGORY_KEYWORDS: Tuple[str, ...] = (
     "充電器",
     "ストラップ",
     "保護フィルム",
+    "フィルム",
+    "シート",
     "三脚",
     "書籍",
-    "本",
+    "本、雑誌",
     "雑誌",
     "説明書",
     "マニュアル",
+    "パーツ",
+    "その他カメラ",
     "camera accessories",
     "bags",
     "cases",
     "batteries",
     "manuals",
     "straps",
+    "screen protector",
 )
 
-# Inclusion suffix pattern: e.g., "バッテリー付き", "バッテリー2個付き", "バッテリー・充電器付き", "保護フィルム貼付済"
+# Inclusion suffix pattern: e.g., "バッテリー付き", "バッテリー2個付き",
+# "バッテリー・充電器付き", "バッテリー 元箱 付き", "保護フィルム貼付済"
 _INCLUSION_SUFFIX_RE = re.compile(
-    r"^(?:[0-9]+[個本枚点台]?)?(?:[・/／+＋&＆][^\s、。]{1,12}){0,2}(?:[0-9]+[個本枚点台]?)?(?:付き|付属|つき|付|貼付|貼り付け|あり|完備)"
+    r"^(?:[0-9]+[個本枚点台]?)?(?:[\s・/／+＋&＆][^\s、。]{1,10}){0,2}[\s]*(?:[0-9]+[個本枚点台]?)?(?:付き|付属|つき|付|貼付|貼り付け|貼り済|貼済|あり|完備)"
+)
+
+# Condition highlights extracted from product descriptions
+_CONDITION_SIGNALS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"動作確認済|動作良好|動作OK|問題なく動作|正常に動作|全機能.*確認|撮影.*確認済|シャッター.*OK"), "✅ Đã test hoạt động"),
+    (re.compile(r"美品|極上品|綺麗|きれい|目立つ傷(?:は|も)?(?:なし|無し|ありませ)|使用感(?:が|は)?少な"), "✨ Ngoại hình đẹp"),
+    (re.compile(r"小傷|細かな傷|細かい傷|スレ|擦れ|使用感|塗装剥がれ|塗装ハゲ|小スレ"), "🔸 Có trầy xước/dấu sử dụng"),
+    (re.compile(r"凹み|へこみ|打痕|アタリ|あたり"), "🔸 Có vết cấn/móp nhẹ"),
+    (re.compile(r"光学.*綺麗|レンズ.*綺麗|カビ.*(?:なし|無し|ありませ)|クモリ.*(?:なし|無し|ありませ)"), "🔭 Ống kính sạch đẹp"),
+    (re.compile(r"(?<!なし)(?<!無し)(?:カビ|クモリ|曇り)(?!.*(?:なし|無し|ありませ|なく))"), "⚠️ Có ghi chú mốc/mù lens"),
+    (re.compile(r"液晶.*綺麗|画面.*綺麗|モニター.*綺麗"), "🖥️ Màn hình LCD đẹp"),
+    (re.compile(r"コーティング剥がれ|液晶.*傷|画面.*傷|液晶.*スレ"), "🔸 Màn hình có xước/bong coat"),
+    (re.compile(r"黄ばみ|画面焼け|液晶焼け"), "⚠️ Màn hình hơi ố vàng"),
+    (re.compile(r"フラッシュ.*(?:OK|確認|発光|問題な)|ストロボ.*(?:OK|確認|発光)"), "⚡ Flash hoạt động"),
+    (re.compile(r"ファインダー.*(?:OK|確認|良好|綺麗|問題な)|EVF.*(?:OK|確認)"), "👁️ EVF hoạt động"),
+    (re.compile(r"Wi-?Fi.*(?:OK|確認|良好)"), "📶 Wi-Fi OK"),
+)
+
+# Boilerplate lines to skip when selecting the most informative description excerpt
+_BOILERPLATE_LINE_RE = re.compile(
+    r"^(?:ご覧いただき|ご閲覧|閲覧ありがとう|アクセスありがとう|商品に興味をもって|数ある商品|以下お読み|必ずお読み|"
+    r"※?写真に写っている|※?ノークレーム|※?返品|※?神経質な方|※?評価|※?落札後|※?支払い|※?お支払い|"
+    r"※?発送|※?同梱|※?まとめて取引|Yahoo!かんたん決済|送料|注意事項|発送詳細|支払詳細|【注意事項】|■\s*(?:発送|支払|注意))"
+)
+
+_RELEVANT_CONDITION_LINE_RE = re.compile(
+    r"外観|光学|動作|状態|コンディション|液晶|画面|レンズ|シャッター|フラッシュ|ファインダー|傷|スレ|凹み|確認|美品|使用感|付属品"
 )
 
 
 def normalize_text(text: str) -> str:
-    """Normalize Japanese full-width/half-width text and uppercase ASCII."""
+    """Normalize Japanese full-width/half-width text."""
     return unicodedata.normalize("NFKC", text or "").strip()
 
 
@@ -133,6 +359,11 @@ def is_non_camera_category(category: str) -> bool:
         if bad_kw.lower() in norm:
             return True
 
+    # If Yahoo full breadcrumb path is provided (contains "オークション >" or "家電、AV、カメラ >")
+    # and does NOT contain Digital Camera anywhere, reject it (e.g. Books, Accessories, etc.)
+    if ">" in category and ("オークション" in category or "家電、av、カメラ" in norm):
+        return True
+
     return False
 
 
@@ -144,13 +375,24 @@ def is_accessory(title: str, category: str = "") -> bool:
     norm_title = normalize_text(title)
     upper_title = norm_title.upper()
 
-    # 1. Strict accessory model codes / box-only phrases always reject
+    # 1. Strict accessory model codes / LCD protectors / box-only phrases
+    # Exception: "保護フィルム貼付済" / "液晶保護フィルム貼り済み" on a camera body
     for kw in STRICT_ACCESSORY_KEYWORDS:
-        if kw.upper() in upper_title:
-            return True
+        kw_upper = kw.upper()
+        if kw_upper not in upper_title:
+            continue
+        # Only exempt screen protector keywords if clearly marked as already applied to a camera body
+        if kw in ("保護フィルム", "ガラスフィルム", "液晶保護", "液晶フィルム", "保護シート"):
+            idx = upper_title.find(kw_upper)
+            after = norm_title[idx + len(kw) :]
+            if re.match(r"^(?:シート|フィルム)?(?:を)?(?:貼付|貼り付け|貼り済|貼済|装着済|付き|付)", after) and not any(
+                ind in upper_title for ind in STANDALONE_ACCESSORY_INDICATORS
+            ):
+                continue
+        return True
 
     has_standalone_indicator = any(
-        indicator in norm_title for indicator in STANDALONE_ACCESSORY_INDICATORS
+        indicator in upper_title for indicator in STANDALONE_ACCESSORY_INDICATORS
     )
 
     # 2. Check full accessory blacklist
@@ -159,13 +401,12 @@ def is_accessory(title: str, category: str = "") -> bool:
         if kw_upper not in upper_title:
             continue
 
-        # If title also says "用 / 専用 / 対応 / 互換 / のみ", it's definitely an accessory
+        # If title also says "用 / 専用 / 対応 / 互換 / のみ / FOR SONY", it's an accessory
         if has_standalone_indicator:
             return True
 
-        # Check every occurrence of the keyword in the title.
-        # Allow if every occurrence is directly qualified as an included bonus
-        # (e.g. "SONY DSC-RX100M3 本体 バッテリー付き", "保護フィルム貼付済").
+        # Allow if every occurrence is explicitly qualified as an included bonus
+        # (e.g., "SONY DSC-RX100M3 本体 バッテリー付き", "バッテリー 元箱 付き")
         start = 0
         all_occurrences_are_included_bonus = True
         while True:
@@ -184,22 +425,147 @@ def is_accessory(title: str, category: str = "") -> bool:
     return False
 
 
-def classify_condition(title: str) -> Tuple[bool, str]:
-    """Classify listing condition as Junk or Normal/Needs Inspection."""
+def is_junk_text(
+    title: str, description: str = "", official_condition: str = ""
+) -> bool:
+    """Detect whether a listing is Junk/defective based on title, condition, and description."""
     norm_title = normalize_text(title)
+    upper_title = norm_title.upper()
     for kw in JUNK_KEYWORDS:
-        if kw in norm_title:
-            return True, LABEL_JUNK
+        if kw.upper() in upper_title:
+            return True
+
+    norm_cond = normalize_text(official_condition).upper()
+    if norm_cond:
+        for poor in POOR_OFFICIAL_CONDITIONS:
+            if poor.upper() in norm_cond:
+                return True
+
+    if description:
+        norm_desc = normalize_text(description)
+        # Strip negated defect phrases (e.g., "不具合はありません", "破損なし") before checking
+        cleaned_desc = _NEGATED_DEFECT_RE.sub("", norm_desc)
+        upper_desc = cleaned_desc.upper()
+        for kw in DESCRIPTION_JUNK_KEYWORDS:
+            if kw.upper() in upper_desc:
+                return True
+
+    return False
+
+
+def classify_condition(
+    title: str, description: str = "", official_condition: str = ""
+) -> Tuple[bool, str]:
+    """Classify listing condition as Junk or Normal/Needs Inspection."""
+    if is_junk_text(title, description=description, official_condition=official_condition):
+        return True, LABEL_JUNK
+
+    if official_condition:
+        norm_cond = normalize_text(official_condition)
+        vi = OFFICIAL_CONDITION_VI.get(norm_cond) or OFFICIAL_CONDITION_VI.get(
+            norm_cond.upper()
+        )
+        if vi:
+            jp_suffix = (
+                f" ({norm_cond})"
+                if not norm_cond.upper().startswith(("USED", "NEW"))
+                else ""
+            )
+            return False, f"✅ {vi}{jp_suffix}"
+
     return False, LABEL_NORMAL
+
+
+def summarize_description_condition(
+    description: str, official_condition: str = ""
+) -> Tuple[str, str]:
+    """Extract Vietnamese condition highlights and a concise relevant excerpt from description."""
+    if not description and not official_condition:
+        return "", ""
+
+    norm_desc = normalize_text(description)
+    highlights: List[str] = []
+
+    if norm_desc:
+        for pattern, label in _CONDITION_SIGNALS:
+            if pattern.search(norm_desc) and label not in highlights:
+                highlights.append(label)
+            if len(highlights) >= 5:
+                break
+
+    # Pick the most informative condition lines from the Japanese description
+    excerpt_lines: List[str] = []
+    fallback_lines: List[str] = []
+    if norm_desc:
+        for raw_line in norm_desc.splitlines():
+            line = re.sub(r"\s+", " ", raw_line).strip()
+            if len(line) < 4:
+                continue
+            if _BOILERPLATE_LINE_RE.search(line):
+                continue
+            if _RELEVANT_CONDITION_LINE_RE.search(line):
+                excerpt_lines.append(line)
+            elif len(fallback_lines) < 3:
+                fallback_lines.append(line)
+
+    chosen = excerpt_lines if excerpt_lines else fallback_lines
+    excerpt = " / ".join(chosen[:4])
+    if len(excerpt) > 220:
+        excerpt = excerpt[:219].rstrip() + "…"
+
+    summary = " • ".join(highlights)
+    return summary, excerpt
+
+
+def apply_detail_analysis(
+    listings: Iterable[Listing], hide_junk: bool = True
+) -> List[Listing]:
+    """Re-evaluate listings after detail-page enrichment (category, junk in description, summary)."""
+    kept: List[Listing] = []
+    dropped_accessory = 0
+    dropped_junk = 0
+
+    for item in listings:
+        # Detail page often exposes exact category breadcrumb
+        if is_non_camera_category(item.category):
+            dropped_accessory += 1
+            continue
+
+        is_junk, condition_label = classify_condition(
+            item.title,
+            description=item.description,
+            official_condition=item.official_condition,
+        )
+        item.is_junk = is_junk
+        item.condition_label = condition_label
+
+        if hide_junk and is_junk:
+            dropped_junk += 1
+            continue
+
+        summary, excerpt = summarize_description_condition(
+            item.description, official_condition=item.official_condition
+        )
+        item.condition_summary = summary
+        item.description_excerpt = excerpt
+        kept.append(item)
+
+    if dropped_accessory or dropped_junk:
+        logger.info(
+            "Sau khi đọc mô tả chi tiết: loại thêm %d phụ kiện/sai danh mục, %d hàng Junk/lỗi.",
+            dropped_accessory,
+            dropped_junk,
+        )
+    return kept
 
 
 def filter_and_enrich_listings(
     listings: Iterable[Listing],
     exchange_rate: float,
     max_price_vnd: int,
-    hide_junk: bool = False,
+    hide_junk: bool = True,
 ) -> List[Listing]:
-    """Filter out accessories, over-budget items, and optional junk; enrich prices & labels."""
+    """Fast Stage-1 filter using search metadata (accessories, junk, price cap)."""
     kept: List[Listing] = []
     skipped_invalid = 0
     skipped_accessory = 0
@@ -215,7 +581,11 @@ def filter_and_enrich_listings(
             skipped_accessory += 1
             continue
 
-        is_junk, condition_label = classify_condition(item.title)
+        is_junk, condition_label = classify_condition(
+            item.title,
+            description=item.description,
+            official_condition=item.official_condition,
+        )
         if hide_junk and is_junk:
             skipped_junk += 1
             continue
@@ -234,7 +604,7 @@ def filter_and_enrich_listings(
         kept.append(item)
 
     logger.info(
-        "Kết quả lọc: giữ %d tin | loại phụ kiện: %d | loại giá > %s₫: %d | ẩn Junk: %d | giá lỗi: %d",
+        "Kết quả lọc sơ bộ: giữ %d tin | loại phụ kiện: %d | loại giá > %s₫: %d | ẩn Junk: %d | giá lỗi: %d",
         len(kept),
         skipped_accessory,
         f"{max_price_vnd:,}",

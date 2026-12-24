@@ -9,7 +9,7 @@ from typing import Dict, List, Optional, Set
 
 from config import Settings, load_settings
 from exchange import fetch_jpy_to_vnd_rate
-from filters import filter_and_enrich_listings
+from filters import apply_detail_analysis, filter_and_enrich_listings
 from models import Listing, ScraperBlockedError, ScraperError
 from notifier import DiscordNotifier
 from scrapers.mercari import MercariScraper
@@ -90,21 +90,17 @@ def execute_scan(
         webhook_url=cfg.discord_webhook_url,
         dry_run=cfg.dry_run,
     )
+    mercari_scraper = MercariScraper(
+        timeout_sec=cfg.request_timeout_sec,
+        max_items=cfg.max_items_per_source,
+    )
+    yahoo_scraper = YahooAuctionsScraper(
+        timeout_sec=cfg.request_timeout_sec,
+        max_items=cfg.max_items_per_source,
+    )
     scrapers = [
-        (
-            "Mercari Japan",
-            MercariScraper(
-                timeout_sec=cfg.request_timeout_sec,
-                max_items=cfg.max_items_per_source,
-            ),
-        ),
-        (
-            "Yahoo Auctions Japan",
-            YahooAuctionsScraper(
-                timeout_sec=cfg.request_timeout_sec,
-                max_items=cfg.max_items_per_source,
-            ),
-        ),
+        ("Mercari Japan", mercari_scraper),
+        ("Yahoo Auctions Japan", yahoo_scraper),
     ]
 
     raw_listings: List[Listing] = []
@@ -143,7 +139,7 @@ def execute_scan(
     unique_raw = _deduplicate_listings(raw_listings)
     logger.info("Tổng số tin thu thập được (sau gộp trùng): %d", len(unique_raw))
 
-    # 5. Smart filtering (accessories, junk tagging, price cap)
+    # 5. Stage-1 smart filtering (accessories, title/official junk, price cap)
     filtered = filter_and_enrich_listings(
         unique_raw,
         exchange_rate=fx.rate,
@@ -151,32 +147,39 @@ def execute_scan(
         hide_junk=cfg.hide_junk,
     )
 
-    # 6. Anti-spam deduplication & >= 5% price-drop detection
-    to_notify = storage.evaluate_listings(
+    # 6. Anti-spam pre-filter: only inspect detail pages for NEW or >= 5% price-drop candidates
+    candidates = storage.evaluate_listings(
         filtered,
         exchange_rate=fx.rate,
         drop_threshold_pct=cfg.price_drop_threshold_pct,
     )
 
-    # 7. Notify Discord only when there are new or price-dropped items
+    # 7. Stage-2 detail-page enrichment (fetch real product description & exact condition)
+    to_notify: List[Listing] = []
+    if candidates:
+        yahoo_scraper.enrich_with_details(candidates)
+        mercari_scraper.enrich_with_details(candidates)
+        to_notify = apply_detail_analysis(candidates, hide_junk=cfg.hide_junk)
+
+    # 8. Notify Discord only when valid new or price-dropped camera listings remain
     notified_count = 0
     if to_notify:
-        logger.info("Có %d tin cần gửi thông báo về Discord.", len(to_notify))
+        logger.info("Có %d tin đạt chuẩn cần gửi thông báo về Discord.", len(to_notify))
         sent = notifier.send_listings(to_notify, exchange_rate=fx.rate)
         notified_count = len(sent)
         if sent:
             storage.mark_notified(sent)
     else:
         logger.info(
-            "Không có tin mới hoặc tin giảm giá ≥ %.1f%% phù hợp. Không gửi Discord để tránh spam.",
+            "Không có tin mới hoặc tin giảm giá ≥ %.1f%% phù hợp sau khi kiểm tra mô tả. Không gửi Discord để tránh spam.",
             cfg.price_drop_threshold_pct,
         )
 
-    # 8. Save updated seen_items.json
+    # 9. Save updated seen_items.json
     storage.save()
 
     logger.info(
-        "=== Hoàn tất đợt quét | Đã quét: %d | Đạt lọc: %d | Đã báo Discord: %d | Lỗi sàn: %d | Tỷ giá: 1 JPY = %.2f VND (%s) ===",
+        "=== Hoàn tất đợt quét | Đã quét: %d | Đạt lọc sơ bộ: %d | Đã báo Discord: %d | Lỗi sàn: %d | Tỷ giá: 1 JPY = %.2f VND (%s) ===",
         len(unique_raw),
         len(filtered),
         notified_count,

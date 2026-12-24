@@ -99,7 +99,12 @@ def build_listing_embed(listing: Listing, exchange_rate: float) -> dict:
 
     if listing.source == "yahoo":
         bids_text = f"{listing.bids} lượt" if listing.bids is not None else "Không rõ"
-        time_text = listing.time_left.strip() or "Không rõ"
+        if listing.time_left and listing.end_time_epoch:
+            time_text = f"{listing.time_left} (<t:{listing.end_time_epoch}:R>)"
+        elif listing.end_time_epoch:
+            time_text = f"<t:{listing.end_time_epoch}:R>"
+        else:
+            time_text = listing.time_left.strip() or "Không rõ"
         fields.append(
             {"name": "📊 Số lượt bid (入札)", "value": bids_text, "inline": True}
         )
@@ -112,6 +117,20 @@ def build_listing_embed(listing: Listing, exchange_rate: float) -> dict:
     if listing.keyword:
         fields.append(
             {"name": "🏷️ Từ khóa", "value": f"`{listing.keyword}`", "inline": True}
+        )
+
+    if listing.condition_summary or listing.description_excerpt:
+        desc_parts: List[str] = []
+        if listing.condition_summary:
+            desc_parts.append(listing.condition_summary)
+        if listing.description_excerpt:
+            desc_parts.append(f"> {listing.description_excerpt}")
+        fields.append(
+            {
+                "name": "📝 Chi tiết từ mô tả sản phẩm",
+                "value": _truncate("\n".join(desc_parts), 1000),
+                "inline": False,
+            }
         )
 
     embed: dict = {

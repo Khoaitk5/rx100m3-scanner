@@ -1,11 +1,13 @@
-"""Yahoo Auctions Japan scraper using httpx + BeautifulSoup."""
+"""Yahoo Auctions Japan scraper using httpx + BeautifulSoup (+ __NEXT_DATA__ & detail pages)."""
 
 from __future__ import annotations
 
 import json
 import logging
 import re
-from typing import Any, List, Optional
+import time
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, urljoin
 
 import httpx
@@ -69,15 +71,91 @@ def _parse_int_from_text(text: str | None) -> Optional[int]:
         return None
 
 
+def format_remaining_seconds(seconds: float | int | None) -> str:
+    """Format remaining auction seconds into a concise Vietnamese duration string."""
+    if seconds is None:
+        return ""
+    try:
+        total = int(float(seconds))
+    except (ValueError, TypeError):
+        return ""
+    if total <= 0:
+        return "Đã kết thúc"
+
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes = rem // 60
+
+    if days > 0:
+        return f"{days} ngày {hours} giờ" if hours > 0 else f"{days} ngày"
+    if hours > 0:
+        return f"{hours} giờ {minutes} phút" if minutes > 0 else f"{hours} giờ"
+    if minutes > 0:
+        return f"{minutes} phút"
+    return "< 1 phút"
+
+
+def _parse_end_time_and_left(
+    left_time_raw: Any, end_time_raw: Any
+) -> Tuple[str, Optional[int]]:
+    """Compute formatted time_left and Unix epoch timestamp from Yahoo's leftTime/endTime."""
+    end_epoch: Optional[int] = None
+    if isinstance(end_time_raw, str) and end_time_raw.strip():
+        try:
+            dt = datetime.fromisoformat(end_time_raw.strip().replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            end_epoch = int(dt.timestamp())
+        except ValueError:
+            pass
+
+    time_left = ""
+    if left_time_raw is not None and str(left_time_raw).strip() != "":
+        if isinstance(left_time_raw, (int, float)):
+            time_left = format_remaining_seconds(left_time_raw)
+        else:
+            raw_str = str(left_time_raw).strip()
+            try:
+                time_left = format_remaining_seconds(float(raw_str))
+            except ValueError:
+                time_left = raw_str
+
+    if not time_left and end_epoch is not None:
+        remaining = end_epoch - int(datetime.now(timezone.utc).timestamp())
+        time_left = format_remaining_seconds(remaining)
+
+    return time_left, end_epoch
+
+
+def _extract_category_path(raw: Dict[str, Any]) -> str:
+    """Build a readable category breadcrumb string from Yahoo's categoryPath or crumb."""
+    cat_path = raw.get("categoryPath") or raw.get("crumb")
+    if isinstance(cat_path, list):
+        names = [
+            str(entry.get("name") or "").strip()
+            for entry in cat_path
+            if isinstance(entry, dict) and entry.get("name")
+        ]
+        if names:
+            return " > ".join(names)
+
+    cat_obj = raw.get("category")
+    if isinstance(cat_obj, dict) and cat_obj.get("name"):
+        return str(cat_obj["name"]).strip()
+    if isinstance(cat_obj, str) and cat_obj.strip():
+        return cat_obj.strip()
+    return str(raw.get("categoryName") or "").strip()
+
+
 def _detect_block(html: str, status_code: int = 200) -> Optional[str]:
     if status_code in (403, 429, 503):
         return f"Yahoo Auctions trả về HTTP {status_code} (có thể bị giới hạn truy cập / rate-limit)."
 
-    lower_html = html.lower()
-    # Focus check on title and visible page body indicators to avoid false positives in scripts
     soup = BeautifulSoup(html, "html.parser")
     title_text = (soup.title.get_text(" ", strip=True) if soup.title else "").lower()
-    body_text = (soup.body.get_text(" ", strip=True)[:3000] if soup.body else lower_html[:3000]).lower()
+    body_text = (
+        soup.body.get_text(" ", strip=True)[:3000] if soup.body else html[:3000]
+    ).lower()
     combined = f"{title_text} {body_text}"
 
     for marker in BLOCK_MARKERS:
@@ -122,7 +200,6 @@ def _extract_product_card(card: Tag, keyword: str) -> Optional[Listing]:
     if not title:
         return None
 
-    # Current price (現在) & Buyout price (即決)
     current_price = _parse_int_from_text(
         str(title_link.get("data-auction-price") or "")
         or str(card.get("data-auction-price") or "")
@@ -136,7 +213,11 @@ def _extract_product_card(card: Tag, keyword: str) -> Optional[Listing]:
         label_el = price_block.select_one(".Product__label")
         val_el = price_block.select_one(".Product__priceValue")
         label = label_el.get_text(" ", strip=True) if label_el else ""
-        val_text = val_el.get_text(" ", strip=True) if val_el else price_block.get_text(" ", strip=True)
+        val_text = (
+            val_el.get_text(" ", strip=True)
+            if val_el
+            else price_block.get_text(" ", strip=True)
+        )
         parsed = _parse_int_from_text(val_text)
         if parsed is None:
             continue
@@ -148,36 +229,28 @@ def _extract_product_card(card: Tag, keyword: str) -> Optional[Listing]:
                 current_price = parsed
 
     if current_price is None:
-        # Fallback if listing is buyout-only
         current_price = buyout_price
     if current_price is None or current_price <= 0:
         return None
 
-    # Domestic shipping (送料)
     shipping_info = ""
     postage_el = card.select_one(".Product__postage")
     if postage_el is not None:
         shipping_info = postage_el.get_text(" ", strip=True)
     if not shipping_info and card.select_one(".Product__icon--freeShipping"):
-        shipping_info = "送料無料"
+        shipping_info = "送料無料 (Freeship)"
 
-    # Bid count (入札)
     bids: Optional[int] = None
     bid_el = card.select_one(".Product__bid")
     if bid_el is not None:
         bid_text = bid_el.get_text(" ", strip=True)
-        if bid_text in ("-", "－", "―"):
-            bids = 0
-        else:
-            bids = _parse_int_from_text(bid_text)
+        bids = 0 if bid_text in ("-", "－", "―") else _parse_int_from_text(bid_text)
 
-    # Time remaining (残り時間)
     time_left = ""
     time_el = card.select_one(".Product__time")
     if time_el is not None:
         time_left = time_el.get_text(" ", strip=True)
 
-    # Thumbnail image
     thumbnail_url = ""
     img_el = card.select_one(".Product__imageData img") or card.select_one("img")
     if img_el is not None:
@@ -187,7 +260,6 @@ def _extract_product_card(card: Tag, keyword: str) -> Optional[Listing]:
                 thumbnail_url = candidate
                 break
 
-    # Category metadata if exposed in DOM
     category = str(
         title_link.get("data-auction-category")
         or card.get("data-auction-category")
@@ -217,9 +289,8 @@ def _extract_product_card(card: Tag, keyword: str) -> Optional[Listing]:
 def _walk_json_for_auctions(node: Any, out: List[dict]) -> None:
     """Recursively locate auction item dicts inside __NEXT_DATA__ JSON."""
     if isinstance(node, dict):
-        if (
-            ("auctionId" in node or "auctionID" in node)
-            and ("title" in node or "name" in node)
+        if ("auctionId" in node or "auctionID" in node) and (
+            "title" in node or "name" in node
         ):
             out.append(node)
             return
@@ -230,7 +301,9 @@ def _walk_json_for_auctions(node: Any, out: List[dict]) -> None:
             _walk_json_for_auctions(elem, out)
 
 
-def _parse_next_data_fallback(soup: BeautifulSoup, keyword: str, max_items: int) -> List[Listing]:
+def _parse_next_data_search(
+    soup: BeautifulSoup, keyword: str, max_items: int
+) -> List[Listing]:
     script = soup.find("script", id="__NEXT_DATA__")
     if not script or not script.string:
         return []
@@ -240,33 +313,75 @@ def _parse_next_data_fallback(soup: BeautifulSoup, keyword: str, max_items: int)
         return []
 
     raw_items: List[dict] = []
-    _walk_json_for_auctions(data, raw_items)
+    # Prefer the standard search listing path first so ordering matches Yahoo's search page
+    try:
+        listing_items = (
+            data.get("props", {})
+            .get("pageProps", {})
+            .get("initialState", {})
+            .get("search", {})
+            .get("items", {})
+            .get("listing", {})
+            .get("items", [])
+        )
+        if isinstance(listing_items, list) and listing_items:
+            raw_items.extend(listing_items)
+    except AttributeError:
+        pass
+
+    if not raw_items:
+        _walk_json_for_auctions(data, raw_items)
+
     listings: List[Listing] = []
     seen_ids: set[str] = set()
 
     for raw in raw_items:
+        if not isinstance(raw, dict):
+            continue
         item_id = str(raw.get("auctionId") or raw.get("auctionID") or "").strip()
         if not item_id or item_id in seen_ids:
             continue
         title = str(raw.get("title") or raw.get("name") or "").strip()
         price = _parse_int_from_text(
-            str(raw.get("price") or raw.get("currentPrice") or "")
+            str(raw.get("price") if raw.get("price") is not None else raw.get("currentPrice", ""))
         )
         if not title or not price or price <= 0:
             continue
         seen_ids.add(item_id)
 
-        buyout = _parse_int_from_text(
-            str(raw.get("bidOrBuy") or raw.get("buyNowPrice") or "")
-        )
-        bids = _parse_int_from_text(
-            str(raw.get("bids") if raw.get("bids") is not None else raw.get("bidCount", ""))
-        )
+        buyout_val = raw.get("buyNowPrice")
+        if buyout_val is None:
+            buyout_val = raw.get("bidOrBuy")
+        buyout = _parse_int_from_text(str(buyout_val)) if buyout_val is not None else None
+
+        bids_val = raw.get("bidCount")
+        if bids_val is None:
+            bids_val = raw.get("bids")
+        bids = int(bids_val) if isinstance(bids_val, (int, float)) else _parse_int_from_text(str(bids_val or ""))
+
         url = str(raw.get("url") or f"{YAHOO_ITEM_BASE_URL}{item_id}")
         thumb = str(raw.get("imageUrl") or raw.get("thumbnail") or raw.get("img") or "")
-        shipping = "送料無料" if raw.get("isFreeShipping") else str(raw.get("shipping") or "")
-        time_left = str(raw.get("remainingTime") or raw.get("timeLeft") or "")
-        category = str(raw.get("categoryName") or raw.get("category") or "")
+
+        # Shipping info from Yahoo's structured fields
+        if raw.get("isFreeShipping"):
+            shipping = "送料無料 (Freeship)"
+        else:
+            ship_fee = raw.get("currentPriceShippingFee")
+            if isinstance(ship_fee, (int, float)) and ship_fee > 0:
+                shipping = f"+¥{int(ship_fee):,}"
+            elif raw.get("hasShippingFee"):
+                shipping = "Có phí ship (xem trên web)"
+            else:
+                shipping = str(raw.get("shipping") or "")
+
+        # Remaining bid time & Unix end timestamp
+        time_left, end_epoch = _parse_end_time_and_left(
+            raw.get("leftTime") or raw.get("remainingTime") or raw.get("timeLeft"),
+            raw.get("endTime"),
+        )
+
+        category = _extract_category_path(raw)
+        official_condition = str(raw.get("itemCondition") or "").strip()
 
         listings.append(
             Listing(
@@ -279,8 +394,10 @@ def _parse_next_data_fallback(soup: BeautifulSoup, keyword: str, max_items: int)
                 shipping_info=shipping,
                 bids=bids,
                 time_left=time_left,
+                end_time_epoch=end_epoch,
                 thumbnail_url=thumb,
                 category=category,
+                official_condition=official_condition,
                 keyword=keyword,
             )
         )
@@ -299,21 +416,21 @@ def parse_yahoo_search_html(
         raise ScraperBlockedError(block_reason)
 
     soup = BeautifulSoup(html, "html.parser")
-    cards = soup.select("li.Product") or soup.select("div.Product")
 
-    listings: List[Listing] = []
-    seen_ids: set[str] = set()
+    # Prefer __NEXT_DATA__ (Yahoo Auctions' live SSR JSON with exact leftTime, endTime, categoryPath)
+    listings = _parse_next_data_search(soup, keyword=keyword, max_items=max_items)
 
-    for card in cards:
-        item = _extract_product_card(card, keyword=keyword)
-        if item and item.item_id not in seen_ids:
-            seen_ids.add(item.item_id)
-            listings.append(item)
-            if len(listings) >= max_items:
-                break
-
+    # Fallback to classic li.Product / div.Product HTML cards
     if not listings:
-        listings = _parse_next_data_fallback(soup, keyword=keyword, max_items=max_items)
+        cards = soup.select("li.Product") or soup.select("div.Product")
+        seen_ids: set[str] = set()
+        for card in cards:
+            item = _extract_product_card(card, keyword=keyword)
+            if item and item.item_id not in seen_ids:
+                seen_ids.add(item.item_id)
+                listings.append(item)
+                if len(listings) >= max_items:
+                    break
 
     if not listings:
         page_text = soup.get_text(" ", strip=True)
@@ -327,8 +444,71 @@ def parse_yahoo_search_html(
     return listings
 
 
+def parse_yahoo_detail_html(html: str) -> Dict[str, Any]:
+    """Extract conditionName, description text, remaining time, and category from a Yahoo detail page."""
+    soup = BeautifulSoup(html, "html.parser")
+    result: Dict[str, Any] = {
+        "official_condition": "",
+        "description": "",
+        "category": "",
+        "time_left": "",
+        "end_time_epoch": None,
+    }
+
+    script = soup.find("script", id="__NEXT_DATA__")
+    if script and script.string:
+        try:
+            data = json.loads(script.string)
+            detail = (
+                data.get("props", {})
+                .get("pageProps", {})
+                .get("initialState", {})
+                .get("item", {})
+                .get("detail", {})
+                .get("item", {})
+            )
+            if isinstance(detail, dict) and detail:
+                result["official_condition"] = str(
+                    detail.get("conditionName") or detail.get("itemCondition") or ""
+                ).strip()
+
+                desc_html = detail.get("descriptionHtml")
+                if isinstance(desc_html, str) and desc_html.strip():
+                    desc_soup = BeautifulSoup(desc_html, "html.parser")
+                    result["description"] = desc_soup.get_text("\n", strip=True)
+                else:
+                    desc_raw = detail.get("description")
+                    if isinstance(desc_raw, list):
+                        result["description"] = "\n".join(
+                            str(part).strip() for part in desc_raw if str(part).strip()
+                        )
+                    elif isinstance(desc_raw, str):
+                        result["description"] = desc_raw.strip()
+
+                result["category"] = _extract_category_path(detail)
+                time_left, end_epoch = _parse_end_time_and_left(
+                    detail.get("leftTime"), detail.get("endTime")
+                )
+                result["time_left"] = time_left
+                result["end_time_epoch"] = end_epoch
+                return result
+        except (json.JSONDecodeError, AttributeError):
+            pass
+
+    # Fallback HTML extraction if __NEXT_DATA__ is not present
+    desc_el = (
+        soup.select_one("#description")
+        or soup.select_one(".ProductExplanation__commentArea")
+        or soup.select_one('[class*="Explanation"]')
+    )
+    if desc_el is not None:
+        result["description"] = desc_el.get_text("\n", strip=True)
+
+    return result
+
+
 class YahooAuctionsScraper:
-    """Scrapes Yahoo Auctions Japan search pages."""
+    """Scrapes Yahoo Auctions Japan search and detail pages."""
 
     def __init__(
         self,
@@ -384,3 +564,52 @@ class YahooAuctionsScraper:
             "Yahoo Auctions ('%s'): lấy được %d tin.", keyword, len(listings)
         )
         return listings
+
+    def enrich_with_details(
+        self, listings: List[Listing], max_details: int = 20
+    ) -> None:
+        """Fetch Yahoo Auction detail pages to populate official_condition, description, and remaining time."""
+        targets = [it for it in listings if it.source == "yahoo"][:max_details]
+        if not targets:
+            return
+
+        logger.info(
+            "Đang đọc mô tả chi tiết cho %d tin Yahoo Auctions...", len(targets)
+        )
+        owns_client = self._client is None
+        http = self._client or httpx.Client(
+            headers=DEFAULT_HEADERS,
+            timeout=min(self.timeout_sec, 20),
+            follow_redirects=True,
+        )
+        try:
+            for idx, item in enumerate(targets):
+                try:
+                    resp = http.get(item.url)
+                    if resp.status_code != 200:
+                        logger.warning(
+                            "Yahoo detail %s trả về HTTP %d, bỏ qua đọc mô tả.",
+                            item.item_id,
+                            resp.status_code,
+                        )
+                        continue
+                    details = parse_yahoo_detail_html(resp.text)
+                    if details["official_condition"]:
+                        item.official_condition = details["official_condition"]
+                    if details["description"]:
+                        item.description = details["description"]
+                    if details["category"] and not item.category:
+                        item.category = details["category"]
+                    if details["time_left"] and not item.time_left:
+                        item.time_left = details["time_left"]
+                    if details["end_time_epoch"] and not item.end_time_epoch:
+                        item.end_time_epoch = details["end_time_epoch"]
+                except Exception as exc:
+                    logger.warning(
+                        "Không đọc được mô tả Yahoo %s: %s", item.item_id, exc
+                    )
+                if idx < len(targets) - 1:
+                    time.sleep(0.3)
+        finally:
+            if owns_client:
+                http.close()

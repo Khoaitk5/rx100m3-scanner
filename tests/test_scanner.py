@@ -14,14 +14,20 @@ from exchange import fetch_jpy_to_vnd_rate, jpy_to_vnd
 from filters import (
     LABEL_JUNK,
     LABEL_NORMAL,
+    apply_detail_analysis,
     classify_condition,
     filter_and_enrich_listings,
     is_accessory,
+    is_junk_text,
 )
 from models import Listing, ScraperBlockedError
 from notifier import COLOR_JUNK, COLOR_NORMAL, DiscordNotifier, build_listing_embed
 from scrapers.mercari import parse_mercari_api_items, parse_mercari_dom_items
-from scrapers.yahoo import parse_yahoo_search_html
+from scrapers.yahoo import (
+    format_remaining_seconds,
+    parse_yahoo_detail_html,
+    parse_yahoo_search_html,
+)
 from storage import SeenStorage
 
 
@@ -31,9 +37,12 @@ class TestFilters(unittest.TestCase):
             "SONY RX100M3 互換バッテリー NP-BX1",
             "RX100M3用 カメラケース カバー",
             "SONY DSC-RX100M3 ガラスフィルム 保護フィルム",
+            "SONY RX100M3 液晶保護シート LCD プロテクター",
+            "Sony RX100M3 Screen Protector Tempered Glass",
             "SONY VCT-SGR1 シューティンググリップ RX100M3対応",
             "SONY MPK-URX100A ハウジング RX100M3",
             "SONY DSC-RX100M3 元箱のみ",
+            "Sony Cyber-shot DSC-RX100M3 元箱 マニュアル、カメラ無し",
             "SONY DSC-RX100M3 説明書",
             "SONY RX100M3 充電器 アダプター ケーブル",
             "SONY RX100M3 ネックストラップ",
@@ -46,6 +55,7 @@ class TestFilters(unittest.TestCase):
         cameras = [
             "SONY Cyber-shot DSC-RX100M3 本体 動作確認済み",
             "SONY DSC-RX100M3 本体 バッテリー付き",
+            "SONY DSC-RX100M3 本体 バッテリー 元箱 付き",
             "SONY DSC-RX100M3 バッテリー・充電器付き 美品",
             "SONY DSC-RX100M3 保護フィルム貼付済 説明書付属",
             "ソニー RX100M3 ジャンク 電源入らず",
@@ -53,6 +63,50 @@ class TestFilters(unittest.TestCase):
         for title in cameras:
             with self.subTest(title=title):
                 self.assertFalse(is_accessory(title))
+
+    def test_description_junk_and_negation(self) -> None:
+        self.assertFalse(
+            is_junk_text(
+                "SONY DSC-RX100M3",
+                description="動作確認済み。不具合はありません。破損なし。",
+                official_condition="目立った傷や汚れなし",
+            )
+        )
+        self.assertTrue(
+            is_junk_text(
+                "SONY DSC-RX100M3 #1194",
+                description="不具合があってもそもそもジャンクの認識でお願いいたします。",
+                official_condition="やや傷や汚れあり",
+            )
+        )
+        self.assertTrue(
+            is_junk_text("SONY DSC-RX100M3", official_condition="USED80")
+        )
+
+    def test_detail_analysis_extracts_summary_and_filters_hidden_junk(self) -> None:
+        good = Listing(
+            "1",
+            "yahoo",
+            "SONY DSC-RX100M3",
+            "https://page.auctions.yahoo.co.jp/jp/auction/1",
+            28000,
+            official_condition="目立った傷や汚れなし",
+            description="【外観】美品です。\n【光学】レンズ綺麗です。\n【動作】動作確認済み、フラッシュOK。",
+        )
+        hidden_junk = Listing(
+            "2",
+            "yahoo",
+            "SONY DSC-RX100M3",
+            "https://page.auctions.yahoo.co.jp/jp/auction/2",
+            20000,
+            official_condition="やや傷や汚れあり",
+            description="電源が入りません。部品取り・ジャンク扱いでお願いします。",
+        )
+        kept = apply_detail_analysis([good, hidden_junk], hide_junk=True)
+        self.assertEqual([x.item_id for x in kept], ["1"])
+        self.assertIn("Đẹp", kept[0].condition_label)
+        self.assertIn("Đã test hoạt động", kept[0].condition_summary)
+        self.assertTrue(bool(kept[0].description_excerpt))
 
     def test_category_filtering(self) -> None:
         self.assertTrue(is_accessory("SONY RX100M3", category="カメラアクセサリー"))

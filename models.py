@@ -27,15 +27,22 @@ class Listing:
     shipping_info: str = ""
     bids: Optional[int] = None
     time_left: str = ""
+    end_time_epoch: Optional[int] = None
     thumbnail_url: str = ""
     category: str = ""
     keyword: str = ""
+
+    # Detail-page fields populated during description enrichment
+    official_condition: str = ""
+    description: str = ""
 
     # Enriched fields populated during filtering & deduplication
     price_vnd: int = 0
     buyout_price_vnd: Optional[int] = None
     is_junk: bool = False
     condition_label: str = "✅ Bình thường / Cần kiểm tra"
+    condition_summary: str = ""
+    description_excerpt: str = ""
     is_price_drop: bool = False
     previous_price_jpy: Optional[int] = None
     previous_price_vnd: Optional[int] = None

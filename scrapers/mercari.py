@@ -1,4 +1,4 @@
-"""Mercari Japan scraper using Playwright headless Chromium."""
+"""Mercari Japan scraper using Playwright headless Chromium (search + detail descriptions)."""
 
 from __future__ import annotations
 
@@ -18,6 +18,16 @@ MERCARI_USER_AGENT = (
     "AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/131.0.0.0 Safari/537.36"
 )
+
+# Mercari standard itemConditionId mapping
+MERCARI_CONDITION_MAP: Dict[str, str] = {
+    "1": "新品、未使用",
+    "2": "未使用に近い",
+    "3": "目立った傷や汚れなし",
+    "4": "やや傷や汚れあり",
+    "5": "傷や汚れあり",
+    "6": "全体的に状態が悪い",
+}
 
 BLOCK_MARKERS = (
     "access denied",
@@ -47,7 +57,6 @@ _JPY_PRICE_RE = re.compile(r"(?:[¥￥]|JPY\s*)([\d,]+)|([\d,]+)\s*円")
 _PLAIN_INT_RE = re.compile(r"^\s*([\d,]+)\s*$")
 _USD_OR_FOREIGN_RE = re.compile(r"(?:US?\$|\$|EUR|€|£|GBP|USD)", re.IGNORECASE)
 
-# JS snippet that inspects both light DOM and open shadow DOM for Mercari item cards
 _DOM_EXTRACT_JS = r"""
 () => {
   const results = [];
@@ -102,7 +111,6 @@ _DOM_EXTRACT_JS = r"""
       const text = (a.innerText || a.textContent || '').trim();
       const imgSrc = findImgSrc(a);
 
-      // Extract dedicated name / price elements if present
       const nameEl = a.querySelector('[data-testid="thumbnail-item-name"], span[class*="itemName"]');
       const priceEl = a.querySelector('[class*="number"], [data-testid="price"], span[class*="price"]');
 
@@ -119,6 +127,19 @@ _DOM_EXTRACT_JS = r"""
     }
   }
   return results;
+}
+"""
+
+_DETAIL_DOM_EXTRACT_JS = r"""
+() => {
+  const descEl = document.querySelector('[data-testid="description"], pre[data-testid="description"]');
+  const condEl = document.querySelector('[data-testid="商品の状態"], [data-testid="item-condition"]');
+  const catEl = document.querySelector('[data-testid="item-detail-category"]');
+  return {
+    description: descEl ? (descEl.innerText || descEl.textContent || '').trim() : '',
+    condition: condEl ? (condEl.innerText || condEl.textContent || '').trim() : '',
+    category: catEl ? (catEl.innerText || catEl.textContent || '').replace(/\s+/g, ' ').trim() : '',
+  };
 }
 """
 
@@ -217,6 +238,9 @@ def parse_mercari_api_items(
         else:
             shipping_info = "Xem trên Mercari"
 
+        cond_id = str(raw.get("itemConditionId") or raw.get("item_condition_id") or "").strip()
+        official_condition = MERCARI_CONDITION_MAP.get(cond_id, "")
+
         category = str(
             raw.get("categoryName")
             or raw.get("category_name")
@@ -235,6 +259,7 @@ def parse_mercari_api_items(
                 shipping_info=shipping_info,
                 thumbnail_url=thumbnail_url,
                 category=category,
+                official_condition=official_condition,
                 keyword=keyword,
             )
         )
@@ -250,11 +275,7 @@ def parse_mercari_dom_items(
     max_items: int = 60,
     page_is_jpy: bool = True,
 ) -> tuple[List[Listing], bool]:
-    """Parse raw DOM-extracted item dicts into Listing objects.
-
-    Returns ``(listings, saw_foreign_currency)`` so the scraper can detect if
-    ``/en/search`` auto-converted prices to USD.
-    """
+    """Parse raw DOM-extracted item dicts into Listing objects."""
     listings: List[Listing] = []
     seen_ids: set[str] = set()
     saw_foreign_currency = False
@@ -277,13 +298,17 @@ def parse_mercari_dom_items(
         if _is_sold_status(sticker) or "SOLD" in text.upper() or "売り切れ" in text:
             continue
 
-        # Detect foreign currency conversion (e.g., USD on US GitHub runner)
-        combined_price_sources = f"{raw.get('priceAttr', '')} {raw.get('priceText', '')} {text} {aria}"
-        if _USD_OR_FOREIGN_RE.search(combined_price_sources) and "¥" not in combined_price_sources and "￥" not in combined_price_sources:
+        combined_price_sources = (
+            f"{raw.get('priceAttr', '')} {raw.get('priceText', '')} {text} {aria}"
+        )
+        if (
+            _USD_OR_FOREIGN_RE.search(combined_price_sources)
+            and "¥" not in combined_price_sources
+            and "￥" not in combined_price_sources
+        ):
             saw_foreign_currency = True
             continue
 
-        # mer-item-thumbnail's price attribute is always an integer JPY amount unless foreign currency was shown
         price_jpy = (
             _parse_jpy_price(raw.get("priceAttr"), allow_plain_digits=True)
             or _parse_jpy_price(raw.get("priceText"), allow_plain_digits=page_is_jpy)
@@ -293,10 +318,8 @@ def parse_mercari_dom_items(
         if not price_jpy:
             continue
 
-        # Title extraction fallback order
         title = str(raw.get("title") or "").strip()
         if not title and aria:
-            # Strip trailing price info from aria-label if present
             title = re.sub(r"\s*(?:[¥￥]|JPY)[\d,]+.*$", "", aria).strip()
         if not title and text:
             lines = [
@@ -310,7 +333,6 @@ def parse_mercari_dom_items(
 
         seen_ids.add(item_id)
         url = href if href.startswith("http") else f"{MERCARI_BASE_URL}{href}"
-        # Normalize /en/item/ -> /item/ or keep direct clickable URL
         thumbnail_url = str(raw.get("imgSrc") or "").strip()
 
         listings.append(
@@ -343,7 +365,7 @@ def _detect_block_text(title: str, body_text: str, status_code: int = 200) -> Op
 
 
 class MercariScraper:
-    """Scrapes Mercari Japan using Playwright headless Chromium."""
+    """Scrapes Mercari Japan search pages and item detail descriptions using Playwright."""
 
     def __init__(self, timeout_sec: int = 30, max_items: int = 60) -> None:
         self.timeout_sec = timeout_sec
@@ -379,7 +401,6 @@ class MercariScraper:
                             if isinstance(items, list) and items:
                                 intercepted_api_items.extend(items)
             except Exception:
-                # Ignore non-JSON or closed-page response errors
                 pass
 
         page.on("response", _on_response)
@@ -391,17 +412,14 @@ class MercariScraper:
             )
             status_code = response.status if response else 200
 
-            # Wait briefly for dynamic items to render
             try:
                 page.wait_for_selector(
                     'a[href*="/item/"], a[href*="/shops/product/"], mer-item-thumbnail, [data-testid="item-cell"]',
                     timeout=min(self.timeout_sec * 1000, 15_000),
                 )
             except Exception:
-                # Selector timeout may indicate empty results, block page, or slow load
                 pass
 
-            # Light scroll to trigger lazy-loaded thumbnails
             try:
                 page.evaluate("window.scrollBy(0, 900)")
                 page.wait_for_timeout(1200)
@@ -409,9 +427,10 @@ class MercariScraper:
                 pass
 
             page_title = page.title() or ""
-            body_text = page.evaluate(
-                "() => document.body ? document.body.innerText : ''"
-            ) or ""
+            body_text = (
+                page.evaluate("() => document.body ? document.body.innerText : ''")
+                or ""
+            )
 
             if blocked_api_status:
                 raise ScraperBlockedError(
@@ -424,7 +443,6 @@ class MercariScraper:
             if block_reason:
                 raise ScraperBlockedError(block_reason)
 
-            # Strategy 1: Structured API JSON (always exact JPY!)
             if intercepted_api_items:
                 api_listings = parse_mercari_api_items(
                     intercepted_api_items, keyword=keyword, max_items=self.max_items
@@ -437,7 +455,6 @@ class MercariScraper:
                     )
                     return api_listings, False
 
-            # Strategy 2: DOM + Shadow DOM extraction
             raw_dom_items = page.evaluate(_DOM_EXTRACT_JS) or []
             dom_listings, saw_foreign_currency = parse_mercari_dom_items(
                 raw_dom_items,
@@ -504,8 +521,6 @@ class MercariScraper:
                     listings, saw_foreign = self._scrape_url(
                         page, primary_url, keyword=keyword, page_is_jpy=False
                     )
-                    # If /en/search displayed USD due to US runner Geo-IP and API wasn't caught,
-                    # retry on the Japanese search page which always renders JPY (¥).
                     if not listings and saw_foreign:
                         jp_url = self.build_search_url(keyword, english_ui=False)
                         logger.info(
@@ -527,3 +542,122 @@ class MercariScraper:
             ) from exc
         except Exception as exc:
             raise ScraperError(f"Lỗi khi quét Mercari Japan: {exc}") from exc
+
+    def enrich_with_details(
+        self, listings: List[Listing], max_details: int = 15
+    ) -> None:
+        """Open Mercari detail pages in one browser session to extract descriptions & categories."""
+        targets = [it for it in listings if it.source == "mercari"][:max_details]
+        if not targets:
+            return
+
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            return
+
+        logger.info(
+            "Đang đọc mô tả chi tiết cho %d tin Mercari Japan...", len(targets)
+        )
+        try:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(
+                    headless=True,
+                    args=[
+                        "--no-sandbox",
+                        "--disable-dev-shm-usage",
+                        "--disable-blink-features=AutomationControlled",
+                    ],
+                )
+                context = browser.new_context(
+                    user_agent=MERCARI_USER_AGENT,
+                    locale="ja-JP",
+                    timezone_id="Asia/Tokyo",
+                    viewport={"width": 1366, "height": 900},
+                )
+                page = context.new_page()
+                try:
+                    for item in targets:
+                        detail_url = (
+                            item.url.replace("/en/item/", "/item/")
+                            .replace("/en/shops/product/", "/shops/product/")
+                        )
+                        api_detail: Dict[str, Any] = {}
+
+                        def _on_detail_resp(resp: Any) -> None:
+                            try:
+                                rurl = resp.url
+                                if resp.status == 200 and (
+                                    "items/get" in rurl or "products/" in rurl
+                                ):
+                                    if "json" in resp.headers.get("content-type", "").lower():
+                                        payload = resp.json()
+                                        data = payload.get("data") if isinstance(payload, dict) else None
+                                        if isinstance(data, dict) and data.get("description"):
+                                            api_detail.update(data)
+                            except Exception:
+                                pass
+
+                        page.on("response", _on_detail_resp)
+                        try:
+                            page.goto(
+                                detail_url,
+                                wait_until="domcontentloaded",
+                                timeout=min(self.timeout_sec * 1000, 20_000),
+                            )
+                            try:
+                                page.wait_for_selector(
+                                    '[data-testid="description"], [data-testid="商品の状態"]',
+                                    timeout=8_000,
+                                )
+                            except Exception:
+                                page.wait_for_timeout(1200)
+
+                            if api_detail:
+                                desc = str(api_detail.get("description") or "").strip()
+                                if desc:
+                                    item.description = desc
+                                cond_obj = api_detail.get("item_condition")
+                                if isinstance(cond_obj, dict) and cond_obj.get("name"):
+                                    item.official_condition = str(cond_obj["name"]).strip()
+                                cat_obj = api_detail.get("item_category")
+                                if isinstance(cat_obj, dict):
+                                    parts = [
+                                        str(cat_obj.get(k) or "").strip()
+                                        for k in (
+                                            "root_category_name",
+                                            "parent_category_name",
+                                            "name",
+                                        )
+                                        if cat_obj.get(k)
+                                    ]
+                                    if parts:
+                                        item.category = " > ".join(parts)
+
+                            if not item.description or not item.official_condition:
+                                dom_detail = page.evaluate(_DETAIL_DOM_EXTRACT_JS) or {}
+                                if not item.description and dom_detail.get("description"):
+                                    item.description = str(dom_detail["description"]).strip()
+                                if not item.official_condition and dom_detail.get("condition"):
+                                    item.official_condition = str(dom_detail["condition"]).strip()
+                                if dom_detail.get("category") and (
+                                    not item.category or item.category.isdigit()
+                                ):
+                                    item.category = str(dom_detail["category"]).strip()
+                        except Exception as exc:
+                            logger.warning(
+                                "Không đọc được mô tả Mercari %s: %s",
+                                item.item_id,
+                                exc,
+                            )
+                        finally:
+                            try:
+                                page.remove_listener("response", _on_detail_resp)
+                            except Exception:
+                                pass
+                            page.wait_for_timeout(400)
+                finally:
+                    context.close()
+                    browser.close()
+        except Exception as exc:
+            logger.warning("Lỗi khi mở trình duyệt đọc mô tả Mercari: %s", exc)

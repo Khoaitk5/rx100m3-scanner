@@ -94,7 +94,7 @@ def load_settings(env_file: Path | None = None) -> Settings:
         scanner_enabled=_parse_bool(os.getenv("SCANNER_ENABLED"), default=True),
         scan_interval_hours=_parse_int(os.getenv("SCAN_INTERVAL_HOURS"), default=5),
         max_price_vnd=_parse_int(os.getenv("MAX_PRICE_VND"), default=5_000_000),
-        hide_junk=_parse_bool(os.getenv("HIDE_JUNK"), default=False),
+        hide_junk=_parse_bool(os.getenv("HIDE_JUNK"), default=True),
         keywords=_parse_keywords(os.getenv("KEYWORDS"), default="rx100m3"),
         fallback_jpy_vnd_rate=_parse_float(
             os.getenv("FALLBACK_JPY_VND_RATE"), default=161.0

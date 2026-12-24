@@ -13,14 +13,14 @@ on:
         default: ""
         type: string
       hide_junk:
-        description: "Ẩn máy Junk / lỗi? (default = dùng Variable HIDE_JUNK, mặc định false)"
+        description: "Ẩn máy Junk / lỗi? (default = dùng Variable HIDE_JUNK, mặc định true)"
         required: false
         default: "default"
         type: choice
         options:
           - "default"
-          - "false"
           - "true"
+          - "false"
       keywords:
         description: "Từ khóa cách nhau dấu phẩy (để trống = dùng Variable KEYWORDS, mặc định rx100m3)"
         required: false
@@ -81,7 +81,7 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           SCANNER_ENABLED: ${{ (github.event_name == 'workflow_dispatch' && 'true') || vars.SCANNER_ENABLED || 'true' }}
           MAX_PRICE_VND: ${{ inputs.max_price_vnd || vars.MAX_PRICE_VND || '5000000' }}
-          HIDE_JUNK: ${{ (github.event_name == 'workflow_dispatch' && inputs.hide_junk != 'default' && inputs.hide_junk) || vars.HIDE_JUNK || 'false' }}
+          HIDE_JUNK: ${{ (github.event_name == 'workflow_dispatch' && inputs.hide_junk != 'default' && inputs.hide_junk) || vars.HIDE_JUNK || 'true' }}
           KEYWORDS: ${{ inputs.keywords || vars.KEYWORDS || 'rx100m3' }}
         run: python main.py
 
