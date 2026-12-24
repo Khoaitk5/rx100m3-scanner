@@ -1,0 +1,99 @@
+name: Scan Sony RX100M3 (Mercari & Yahoo Auctions)
+
+on:
+  schedule:
+    # Chạy tự động mỗi 5 tiếng một lần (UTC)
+    - cron: "0 */5 * * *"
+
+  workflow_dispatch:
+    inputs:
+      max_price_vnd:
+        description: "Ngưỡng giá tối đa VND (để trống = dùng Variable MAX_PRICE_VND, mặc định 5000000)"
+        required: false
+        default: ""
+        type: string
+      hide_junk:
+        description: "Ẩn máy Junk / lỗi? (default = dùng Variable HIDE_JUNK, mặc định false)"
+        required: false
+        default: "default"
+        type: choice
+        options:
+          - "default"
+          - "false"
+          - "true"
+      keywords:
+        description: "Từ khóa cách nhau dấu phẩy (để trống = dùng Variable KEYWORDS, mặc định rx100m3)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rx100m3-camera-scanner
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    name: Quét Mercari JP & Yahoo Auctions JP
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11 (with pip cache)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "requirements.txt"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Detect Playwright version for caching
+        id: playwright-version
+        run: |
+          PW_VERSION=$(python -c "import importlib.metadata; print(importlib.metadata.version('playwright'))")
+          echo "version=${PW_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Chromium browser
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+
+      - name: Install Playwright Chromium binary
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: playwright install chromium
+
+      - name: Install Playwright OS dependencies
+        run: playwright install-deps chromium
+
+      - name: Run camera scanner
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          SCANNER_ENABLED: ${{ (github.event_name == 'workflow_dispatch' && 'true') || vars.SCANNER_ENABLED || 'true' }}
+          MAX_PRICE_VND: ${{ inputs.max_price_vnd || vars.MAX_PRICE_VND || '5000000' }}
+          HIDE_JUNK: ${{ (github.event_name == 'workflow_dispatch' && inputs.hide_junk != 'default' && inputs.hide_junk) || vars.HIDE_JUNK || 'false' }}
+          KEYWORDS: ${{ inputs.keywords || vars.KEYWORDS || 'rx100m3' }}
+        run: python main.py
+
+      - name: Commit and push updated data/seen_items.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/seen_items.json
+          if git diff --cached --quiet; then
+            echo "Không có thay đổi trong data/seen_items.json, bỏ qua commit."
+          else
+            git commit -m "chore: update seen_items.json [skip ci]"
+            git pull --rebase origin "${GITHUB_REF_NAME}" || true
+            git push
+          fi

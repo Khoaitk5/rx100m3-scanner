@@ -1,0 +1,56 @@
+"""Data models and custom exceptions for the camera scanner."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional
+
+
+class ScraperError(Exception):
+    """Base exception raised when a marketplace scraper fails."""
+
+
+class ScraperBlockedError(ScraperError):
+    """Raised when a marketplace returns CAPTCHA, WAF block, or rate-limit."""
+
+
+@dataclass
+class Listing:
+    """Normalized representation of a product listing from any marketplace."""
+
+    item_id: str
+    source: str  # "mercari" or "yahoo"
+    title: str
+    url: str
+    price_jpy: int
+    buyout_price_jpy: Optional[int] = None
+    shipping_info: str = ""
+    bids: Optional[int] = None
+    time_left: str = ""
+    thumbnail_url: str = ""
+    category: str = ""
+    keyword: str = ""
+
+    # Enriched fields populated during filtering & deduplication
+    price_vnd: int = 0
+    buyout_price_vnd: Optional[int] = None
+    is_junk: bool = False
+    condition_label: str = "✅ Bình thường / Cần kiểm tra"
+    is_price_drop: bool = False
+    previous_price_jpy: Optional[int] = None
+    previous_price_vnd: Optional[int] = None
+    price_drop_pct: float = 0.0
+
+    @property
+    def unique_key(self) -> str:
+        """Globally unique key across marketplaces."""
+        return f"{self.source}:{self.item_id}"
+
+    @property
+    def source_display_name(self) -> str:
+        """Human-readable marketplace name."""
+        if self.source == "mercari":
+            return "Mercari Japan"
+        if self.source == "yahoo":
+            return "Yahoo Auctions Japan"
+        return self.source

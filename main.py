@@ -1,0 +1,206 @@
+"""Main one-shot scanner script executed by GitHub Actions, CLI, or Discord Bot."""
+
+from __future__ import annotations
+
+import logging
+import sys
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Set
+
+from config import Settings, load_settings
+from exchange import fetch_jpy_to_vnd_rate
+from filters import filter_and_enrich_listings
+from models import Listing, ScraperBlockedError, ScraperError
+from notifier import DiscordNotifier
+from scrapers.mercari import MercariScraper
+from scrapers.yahoo import YahooAuctionsScraper
+from storage import SeenStorage
+
+
+@dataclass
+class ScanSummary:
+    """Summary returned after one scan cycle."""
+
+    skipped_disabled: bool = False
+    total_scraped: int = 0
+    total_filtered: int = 0
+    total_notified: int = 0
+    exchange_rate: float = 161.0
+    exchange_source: str = "fallback"
+    source_errors: List[str] = field(default_factory=list)
+
+
+def _configure_logging() -> None:
+    if logging.getLogger().handlers:
+        return
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+        stream=sys.stdout,
+    )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+
+def _deduplicate_listings(listings: List[Listing]) -> List[Listing]:
+    """Deduplicate listings across multiple keywords, keeping the lowest JPY price."""
+    by_key: Dict[str, Listing] = {}
+    for item in listings:
+        existing = by_key.get(item.unique_key)
+        if existing is None or item.price_jpy < existing.price_jpy:
+            by_key[item.unique_key] = item
+    return list(by_key.values())
+
+
+def execute_scan(
+    settings: Optional[Settings] = None, force: bool = False
+) -> ScanSummary:
+    """Run one full scan cycle across Mercari Japan and Yahoo Auctions Japan."""
+    _configure_logging()
+    logger = logging.getLogger("main")
+
+    cfg = settings or load_settings()
+
+    if not cfg.scanner_enabled and not force:
+        logger.info(
+            "Scanner đang ở trạng thái tạm dừng (SCANNER_ENABLED=false). Bỏ qua đợt quét."
+        )
+        return ScanSummary(skipped_disabled=True)
+
+    logger.info("=== Bắt đầu quét máy ảnh ===")
+    logger.info(
+        "Cấu hình: KEYWORDS=%s | MAX_PRICE_VND=%s₫ | HIDE_JUNK=%s | DRY_RUN=%s",
+        cfg.keywords,
+        f"{cfg.max_price_vnd:,}",
+        cfg.hide_junk,
+        cfg.dry_run,
+    )
+
+    # 1. Fetch JPY -> VND exchange rate (with safe fallback)
+    fx = fetch_jpy_to_vnd_rate(fallback_rate=cfg.fallback_jpy_vnd_rate)
+
+    # 2. Load seen_items.json & prune records older than 30 days
+    storage = SeenStorage(cfg.seen_items_path)
+    storage.load()
+    storage.prune_old(retention_days=cfg.seen_retention_days)
+
+    # 3. Initialize notifier and scrapers
+    notifier = DiscordNotifier(
+        webhook_url=cfg.discord_webhook_url,
+        dry_run=cfg.dry_run,
+    )
+    scrapers = [
+        (
+            "Mercari Japan",
+            MercariScraper(
+                timeout_sec=cfg.request_timeout_sec,
+                max_items=cfg.max_items_per_source,
+            ),
+        ),
+        (
+            "Yahoo Auctions Japan",
+            YahooAuctionsScraper(
+                timeout_sec=cfg.request_timeout_sec,
+                max_items=cfg.max_items_per_source,
+            ),
+        ),
+    ]
+
+    raw_listings: List[Listing] = []
+    alerted_sources: Set[str] = set()
+    source_errors: List[str] = []
+
+    # 4. Scrape each source independently so failure on one does not stop the other
+    for source_name, scraper in scrapers:
+        for keyword in cfg.keywords:
+            try:
+                items = scraper.search(keyword)
+                raw_listings.extend(items)
+            except ScraperBlockedError as exc:
+                msg = str(exc)
+                logger.error("[%s | %s] Bị chặn / CAPTCHA: %s", source_name, keyword, msg)
+                source_errors.append(f"{source_name} ({keyword}): {msg}")
+                if source_name not in alerted_sources:
+                    notifier.send_error_alert(source_name, msg, keyword=keyword)
+                    alerted_sources.add(source_name)
+                break
+            except ScraperError as exc:
+                msg = str(exc)
+                logger.error("[%s | %s] Lỗi quét sàn: %s", source_name, keyword, msg)
+                source_errors.append(f"{source_name} ({keyword}): {msg}")
+                if source_name not in alerted_sources:
+                    notifier.send_error_alert(source_name, msg, keyword=keyword)
+                    alerted_sources.add(source_name)
+            except Exception as exc:
+                msg = f"Lỗi không mong muốn: {exc}"
+                logger.exception("[%s | %s] %s", source_name, keyword, msg)
+                source_errors.append(f"{source_name} ({keyword}): {msg}")
+                if source_name not in alerted_sources:
+                    notifier.send_error_alert(source_name, msg, keyword=keyword)
+                    alerted_sources.add(source_name)
+
+    unique_raw = _deduplicate_listings(raw_listings)
+    logger.info("Tổng số tin thu thập được (sau gộp trùng): %d", len(unique_raw))
+
+    # 5. Smart filtering (accessories, junk tagging, price cap)
+    filtered = filter_and_enrich_listings(
+        unique_raw,
+        exchange_rate=fx.rate,
+        max_price_vnd=cfg.max_price_vnd,
+        hide_junk=cfg.hide_junk,
+    )
+
+    # 6. Anti-spam deduplication & >= 5% price-drop detection
+    to_notify = storage.evaluate_listings(
+        filtered,
+        exchange_rate=fx.rate,
+        drop_threshold_pct=cfg.price_drop_threshold_pct,
+    )
+
+    # 7. Notify Discord only when there are new or price-dropped items
+    notified_count = 0
+    if to_notify:
+        logger.info("Có %d tin cần gửi thông báo về Discord.", len(to_notify))
+        sent = notifier.send_listings(to_notify, exchange_rate=fx.rate)
+        notified_count = len(sent)
+        if sent:
+            storage.mark_notified(sent)
+    else:
+        logger.info(
+            "Không có tin mới hoặc tin giảm giá ≥ %.1f%% phù hợp. Không gửi Discord để tránh spam.",
+            cfg.price_drop_threshold_pct,
+        )
+
+    # 8. Save updated seen_items.json
+    storage.save()
+
+    logger.info(
+        "=== Hoàn tất đợt quét | Đã quét: %d | Đạt lọc: %d | Đã báo Discord: %d | Lỗi sàn: %d | Tỷ giá: 1 JPY = %.2f VND (%s) ===",
+        len(unique_raw),
+        len(filtered),
+        notified_count,
+        len(source_errors),
+        fx.rate,
+        fx.source,
+    )
+
+    return ScanSummary(
+        skipped_disabled=False,
+        total_scraped=len(unique_raw),
+        total_filtered=len(filtered),
+        total_notified=notified_count,
+        exchange_rate=fx.rate,
+        exchange_source=fx.source,
+        source_errors=source_errors,
+    )
+
+
+def run_scan() -> int:
+    """CLI entry point returning exit code 0."""
+    execute_scan()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(run_scan())

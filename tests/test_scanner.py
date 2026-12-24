@@ -1,0 +1,255 @@
+"""Unit tests for filters, exchange rate, storage deduplication, embeds, and scrapers."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import httpx
+
+from exchange import fetch_jpy_to_vnd_rate, jpy_to_vnd
+from filters import (
+    LABEL_JUNK,
+    LABEL_NORMAL,
+    classify_condition,
+    filter_and_enrich_listings,
+    is_accessory,
+)
+from models import Listing, ScraperBlockedError
+from notifier import COLOR_JUNK, COLOR_NORMAL, DiscordNotifier, build_listing_embed
+from scrapers.mercari import parse_mercari_api_items, parse_mercari_dom_items
+from scrapers.yahoo import parse_yahoo_search_html
+from storage import SeenStorage
+
+
+class TestFilters(unittest.TestCase):
+    def test_accessory_blacklist_filters_standalone_accessories(self) -> None:
+        accessories = [
+            "SONY RX100M3 互換バッテリー NP-BX1",
+            "RX100M3用 カメラケース カバー",
+            "SONY DSC-RX100M3 ガラスフィルム 保護フィルム",
+            "SONY VCT-SGR1 シューティンググリップ RX100M3対応",
+            "SONY MPK-URX100A ハウジング RX100M3",
+            "SONY DSC-RX100M3 元箱のみ",
+            "SONY DSC-RX100M3 説明書",
+            "SONY RX100M3 充電器 アダプター ケーブル",
+            "SONY RX100M3 ネックストラップ",
+        ]
+        for title in accessories:
+            with self.subTest(title=title):
+                self.assertTrue(is_accessory(title))
+
+    def test_camera_bodies_and_included_bonuses_are_kept(self) -> None:
+        cameras = [
+            "SONY Cyber-shot DSC-RX100M3 本体 動作確認済み",
+            "SONY DSC-RX100M3 本体 バッテリー付き",
+            "SONY DSC-RX100M3 バッテリー・充電器付き 美品",
+            "SONY DSC-RX100M3 保護フィルム貼付済 説明書付属",
+            "ソニー RX100M3 ジャンク 電源入らず",
+        ]
+        for title in cameras:
+            with self.subTest(title=title):
+                self.assertFalse(is_accessory(title))
+
+    def test_category_filtering(self) -> None:
+        self.assertTrue(is_accessory("SONY RX100M3", category="カメラアクセサリー"))
+        self.assertFalse(is_accessory("SONY RX100M3", category="コンパクトデジタルカメラ"))
+
+    def test_junk_classification(self) -> None:
+        self.assertEqual(classify_condition("RX100M3 ジャンク品"), (True, LABEL_JUNK))
+        self.assertEqual(classify_condition("RX100M3 動作未確認 現状品"), (True, LABEL_JUNK))
+        self.assertEqual(classify_condition("RX100M3 美品 動作確認済み"), (False, LABEL_NORMAL))
+
+    def test_filter_and_enrich_respects_price_and_hide_junk(self) -> None:
+        items = [
+            Listing("1", "mercari", "SONY DSC-RX100M3 美品", "https://jp.mercari.com/item/1", 25000),
+            Listing("2", "mercari", "SONY DSC-RX100M3 ジャンク", "https://jp.mercari.com/item/2", 12000),
+            Listing("3", "mercari", "SONY DSC-RX100M3 高額", "https://jp.mercari.com/item/3", 45000),
+            Listing("4", "mercari", "RX100M3用 ケース", "https://jp.mercari.com/item/4", 1500),
+        ]
+        # Rate = 161 -> 25000 JPY = 4,025,000 VND (<= 5M), 45000 JPY = 7,245,000 VND (> 5M)
+        kept_all = filter_and_enrich_listings(items, 161.0, 5_000_000, hide_junk=False)
+        self.assertEqual([x.item_id for x in kept_all], ["2", "1"])
+
+        kept_no_junk = filter_and_enrich_listings(items, 161.0, 5_000_000, hide_junk=True)
+        self.assertEqual([x.item_id for x in kept_no_junk], ["1"])
+        self.assertEqual(kept_no_junk[0].price_vnd, jpy_to_vnd(25000, 161.0))
+
+
+class TestExchange(unittest.TestCase):
+    def test_fetch_rate_primary_success(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"rates": {"VND": 165.4}})
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        res = fetch_jpy_to_vnd_rate(fallback_rate=161.0, client=client)
+        self.assertFalse(res.is_fallback)
+        self.assertAlmostEqual(res.rate, 165.4)
+
+    def test_fetch_rate_fallback_on_error(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(503, text="Service Unavailable")
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        res = fetch_jpy_to_vnd_rate(fallback_rate=161.0, client=client)
+        self.assertTrue(res.is_fallback)
+        self.assertAlmostEqual(res.rate, 161.0)
+
+
+class TestStorage(unittest.TestCase):
+    def test_dedup_price_drop_and_prune(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "seen_items.json"
+            storage = SeenStorage(path)
+            t0 = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
+
+            # First scan: brand-new item
+            item = Listing("m100", "mercari", "RX100M3", "https://jp.mercari.com/item/m100", 30000)
+            to_notify = storage.evaluate_listings([item], exchange_rate=161.0, now=t0)
+            self.assertEqual(len(to_notify), 1)
+            self.assertFalse(to_notify[0].is_price_drop)
+            storage.mark_notified(to_notify, now=t0)
+            storage.save()
+
+            # Reload and test 3% drop -> should NOT notify
+            storage2 = SeenStorage(path)
+            storage2.load()
+            item_small_drop = Listing("m100", "mercari", "RX100M3", "https://jp.mercari.com/item/m100", 29100)
+            self.assertEqual(
+                storage2.evaluate_listings([item_small_drop], exchange_rate=161.0, now=t0 + timedelta(hours=5)),
+                [],
+            )
+
+            # Test 6% drop -> SHOULD notify with old -> new price
+            item_big_drop = Listing("m100", "mercari", "RX100M3", "https://jp.mercari.com/item/m100", 28200)
+            notified_drop = storage2.evaluate_listings([item_big_drop], exchange_rate=161.0, now=t0 + timedelta(hours=10))
+            self.assertEqual(len(notified_drop), 1)
+            self.assertTrue(notified_drop[0].is_price_drop)
+            self.assertEqual(notified_drop[0].previous_price_jpy, 30000)
+            self.assertAlmostEqual(notified_drop[0].price_drop_pct, 6.0)
+
+            # Prune records older than 30 days
+            removed = storage2.prune_old(retention_days=30, now=t0 + timedelta(days=35))
+            self.assertEqual(removed, 1)
+            self.assertEqual(storage2.records, {})
+
+
+class TestScrapersAndNotifier(unittest.TestCase):
+    def test_yahoo_html_parser(self) -> None:
+        sample_html = """
+        <html><body>
+          <ul class="Products__items">
+            <li class="Product">
+              <div class="Product__imageData"><img src="https://auctions.c.yimg.jp/img1.jpg" /></div>
+              <a class="Product__titleLink"
+                 href="https://page.auctions.yahoo.co.jp/jp/auction/x123456789"
+                 data-auction-id="x123456789"
+                 data-auction-title="SONY DSC-RX100M3 1円スタート"
+                 data-auction-price="1"
+                 data-auction-buynowprice="30000">SONY DSC-RX100M3 1円スタート</a>
+              <div class="Product__price"><span class="Product__label">現在</span><span class="Product__priceValue">1円</span></div>
+              <div class="Product__price"><span class="Product__label">即決</span><span class="Product__priceValue">30,000円</span></div>
+              <span class="Product__postage">送料無料</span>
+              <span class="Product__bid">3</span>
+              <span class="Product__time">2日</span>
+            </li>
+          </ul>
+        </body></html>
+        """
+        items = parse_yahoo_search_html(sample_html, keyword="rx100m3")
+        self.assertEqual(len(items), 1)
+        it = items[0]
+        self.assertEqual(it.item_id, "x123456789")
+        self.assertEqual(it.price_jpy, 1)
+        self.assertEqual(it.buyout_price_jpy, 30000)
+        self.assertEqual(it.shipping_info, "送料無料")
+        self.assertEqual(it.bids, 3)
+        self.assertEqual(it.time_left, "2日")
+
+    def test_yahoo_captcha_detection(self) -> None:
+        captcha_html = "<html><title>文字認証</title><body>ロボットではないことを確認してください</body></html>"
+        with self.assertRaises(ScraperBlockedError):
+            parse_yahoo_search_html(captcha_html, keyword="rx100m3")
+
+    def test_mercari_api_and_dom_parsers(self) -> None:
+        api_items = [
+            {
+                "id": "m999888",
+                "name": "SONY DSC-RX100M3 本体",
+                "price": "26000",
+                "status": "ITEM_STATUS_ON_SALE",
+                "thumbnails": ["https://static.mercdn.net/thumb/m999888.jpg"],
+                "shippingPayerId": "2",
+            },
+            {
+                "id": "m777666",
+                "name": "SOLD ITEM",
+                "price": "20000",
+                "status": "ITEM_STATUS_SOLD_OUT",
+            },
+        ]
+        parsed = parse_mercari_api_items(api_items, keyword="rx100m3")
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0].item_id, "m999888")
+        self.assertEqual(parsed[0].price_jpy, 26000)
+
+        dom_items = [
+            {
+                "href": "/en/item/m111222",
+                "title": "SONY RX100M3",
+                "priceAttr": "24000",
+                "priceText": "¥24,000",
+                "text": "¥24,000\nSONY RX100M3",
+                "sticker": "",
+                "imgSrc": "https://static.mercdn.net/thumb/m111222.jpg",
+            }
+        ]
+        dom_parsed, saw_foreign = parse_mercari_dom_items(dom_items, keyword="rx100m3")
+        self.assertFalse(saw_foreign)
+        self.assertEqual(len(dom_parsed), 1)
+        self.assertEqual(dom_parsed[0].price_jpy, 24000)
+
+    def test_discord_embed_and_batching(self) -> None:
+        sent_payloads = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            sent_payloads.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(204)
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        notifier = DiscordNotifier(
+            webhook_url="https://discord.com/api/webhooks/test/token",
+            batch_size=5,
+            batch_sleep_sec=0,
+            client=client,
+        )
+        listings = [
+            Listing(
+                item_id=f"m{i}",
+                source="mercari",
+                title=f"SONY RX100M3 #{i}",
+                url=f"https://jp.mercari.com/item/m{i}",
+                price_jpy=25000,
+                price_vnd=4025000,
+                is_junk=(i % 2 == 1),
+                condition_label=LABEL_JUNK if (i % 2 == 1) else LABEL_NORMAL,
+            )
+            for i in range(7)
+        ]
+        embed_normal = build_listing_embed(listings[0], 161.0)
+        embed_junk = build_listing_embed(listings[1], 161.0)
+        self.assertEqual(embed_normal["color"], COLOR_NORMAL)
+        self.assertEqual(embed_junk["color"], COLOR_JUNK)
+
+        sent = notifier.send_listings(listings, exchange_rate=161.0)
+        self.assertEqual(len(sent), 7)
+        self.assertEqual(len(sent_payloads), 2)
+        self.assertEqual(len(sent_payloads[0]["embeds"]), 5)
+        self.assertEqual(len(sent_payloads[1]["embeds"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
