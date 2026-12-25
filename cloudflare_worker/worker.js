@@ -7,7 +7,8 @@
  *
  * Biến môi trường cần cấu hình trong Cloudflare Worker Secrets:
  *   - DISCORD_PUBLIC_KEY : Public Key trong Discord Developer Portal -> General Information
- *   - GITHUB_TOKEN       : Fine-grained PAT (quyền Actions: Read & Write, Variables: Read & Write)
+ *   - DISCORD_BOT_TOKEN  : Bot Token (dùng cho lệnh /clear xóa tin nhắn trong kênh)
+ *   - GITHUB_TOKEN       : Fine-grained PAT (quyền Actions/Variables/Contents: Read & Write)
  *   - GITHUB_OWNER       : Username GitHub của bạn
  *   - GITHUB_REPO        : Tên repo GitHub (ví dụ: rx100m3-scanner)
  *   - GITHUB_WORKFLOW    : Tên file workflow (mặc định: scan.yml)
@@ -134,6 +135,97 @@ async function resetSeenItemsFile(env) {
   return putRes.ok || putRes.status === 200 || putRes.status === 201;
 }
 
+async function clearChannelMessages(env, channelId, limit = 100) {
+  if (!env.DISCORD_BOT_TOKEN) {
+    return { ok: false, error: "MISSING_TOKEN", deleted: 0 };
+  }
+  const safeLimit = Math.max(1, Math.min(Number(limit) || 100, 100));
+  const headers = {
+    Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`,
+    "User-Agent": "DiscordBot (https://github.com/Khoaitk5/rx100m3-scanner, 1.0)",
+    "Content-Type": "application/json",
+  };
+
+  const listRes = await fetch(
+    `https://discord.com/api/v10/channels/${channelId}/messages?limit=${safeLimit}`,
+    { method: "GET", headers }
+  );
+  if (listRes.status === 403) {
+    return { ok: false, error: "MISSING_PERMISSIONS", deleted: 0 };
+  }
+  if (!listRes.ok) {
+    return { ok: false, error: `HTTP_${listRes.status}`, deleted: 0 };
+  }
+
+  const messages = await listRes.json();
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return { ok: true, deleted: 0, skippedOld: 0 };
+  }
+
+  // Discord bulk-delete only supports messages newer than 14 days
+  const fourteenDaysMs = 14 * 24 * 60 * 60 * 1000 - 60_000;
+  const nowMs = Date.now();
+  const recentIds = [];
+  const oldIds = [];
+
+  for (const msg of messages) {
+    const ts = Date.parse(msg.timestamp);
+    if (!Number.isNaN(ts) && nowMs - ts < fourteenDaysMs) {
+      recentIds.push(msg.id);
+    } else {
+      oldIds.push(msg.id);
+    }
+  }
+
+  let deleted = 0;
+
+  if (recentIds.length >= 2) {
+    const bulkRes = await fetch(
+      `https://discord.com/api/v10/channels/${channelId}/messages/bulk-delete`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ messages: recentIds }),
+      }
+    );
+    if (bulkRes.status === 403) {
+      return { ok: false, error: "MISSING_PERMISSIONS", deleted: 0 };
+    }
+    if (!bulkRes.ok) {
+      return { ok: false, error: `BULK_HTTP_${bulkRes.status}`, deleted: 0 };
+    }
+    deleted += recentIds.length;
+  } else if (recentIds.length === 1) {
+    const delRes = await fetch(
+      `https://discord.com/api/v10/channels/${channelId}/messages/${recentIds[0]}`,
+      { method: "DELETE", headers }
+    );
+    if (delRes.status === 403) {
+      return { ok: false, error: "MISSING_PERMISSIONS", deleted: 0 };
+    }
+    if (delRes.ok || delRes.status === 204) {
+      deleted += 1;
+    }
+  }
+
+  // Delete up to 3 older (>14 days) messages individually without exceeding Discord's 3s window
+  let skippedOld = oldIds.length;
+  for (const oldId of oldIds.slice(0, 3)) {
+    const delRes = await fetch(
+      `https://discord.com/api/v10/channels/${channelId}/messages/${oldId}`,
+      { method: "DELETE", headers }
+    );
+    if (delRes.ok || delRes.status === 204) {
+      deleted += 1;
+      skippedOld -= 1;
+    } else {
+      break;
+    }
+  }
+
+  return { ok: true, deleted, skippedOld };
+}
+
 function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
     status,
@@ -141,10 +233,11 @@ function jsonResponse(payload, status = 200) {
   });
 }
 
-function embedReply(title, description, color) {
+function embedReply(title, description, color, ephemeral = false) {
   return jsonResponse({
     type: 4,
     data: {
+      ...(ephemeral ? { flags: 64 } : {}),
       embeds: [
         {
           title,
@@ -196,6 +289,7 @@ export default {
             "• `/stop` — Tạm dừng lịch quét tự động (không quét thêm cho đến khi gõ `/start`)",
             "• `/status` — Kiểm tra hệ thống đang BẬT hay TẮT",
             "• `/reset` — Xóa sạch lịch sử `seen_items.json` để lần quét sau báo lại đầy đủ như mới (tùy chọn `scan_now: True` để quét ngay)",
+            "• `/clear` — Dọn sạch tin nhắn trong kênh chat hiện tại (mặc định tối đa 100 tin gần nhất)",
           ].join("\n"),
           0x3498db
         );
@@ -283,6 +377,50 @@ export default {
           "🔄 Đã reset sạch dữ liệu theo dõi!",
           "Đã đặt lại `data/seen_items.json` về rỗng (`{}`). Lần quét tiếp theo (hoặc khi bạn gõ `/start`) sẽ quét và gửi lại đầy đủ tất cả máy phù hợp như mới!",
           0x3498db
+        );
+      }
+
+      if (cmd === "clear") {
+        const channelId = interaction.channel_id;
+        const options = interaction.data?.options || [];
+        const amountOpt = options.find((o) => o.name === "amount");
+        const limit = amountOpt?.value ? Number(amountOpt.value) : 100;
+
+        const res = await clearChannelMessages(env, channelId, limit);
+        if (!res.ok) {
+          if (res.error === "MISSING_PERMISSIONS") {
+            return embedReply(
+              "⚠️ Bot thiếu quyền xóa tin nhắn",
+              "Vui lòng cấp quyền **Manage Messages (Quản lý tin nhắn)** cho vai trò **RX100M3 Scanner** trong **Server Settings → Roles** rồi thử lại `/clear`.",
+              0xe74c3c,
+              true
+            );
+          }
+          if (res.error === "MISSING_TOKEN") {
+            return embedReply(
+              "⚠️ Thiếu DISCORD_BOT_TOKEN",
+              "Vui lòng thêm secret `DISCORD_BOT_TOKEN` vào Cloudflare Worker `rx100m3-discord-bot`.",
+              0xe74c3c,
+              true
+            );
+          }
+          return embedReply(
+            "⚠️ Lỗi khi dọn kênh chat",
+            `Discord trả về lỗi: \`${res.error}\`.`,
+            0xe74c3c,
+            true
+          );
+        }
+
+        const extraNote =
+          res.skippedOld > 0
+            ? `\n*(Còn ${res.skippedOld} tin cũ hơn 14 ngày — bạn có thể gọi \`/clear\` thêm lần nữa để xóa dần.)*`
+            : "";
+        return embedReply(
+          "🧹 Đã dọn sạch kênh chat!",
+          `Đã xóa **${res.deleted}** tin nhắn trong kênh này.${extraNote}`,
+          0x2ecc71,
+          true
         );
       }
     }

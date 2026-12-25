@@ -37,6 +37,21 @@ COMMANDS = [
             }
         ],
     },
+    {
+        "name": "clear",
+        "description": "Dọn sạch tin nhắn trong kênh chat hiện tại",
+        "default_member_permissions": "8192",
+        "options": [
+            {
+                "name": "amount",
+                "description": "Số tin nhắn gần nhất muốn xóa (mặc định 100, tối đa 100)",
+                "type": 4,
+                "min_value": 1,
+                "max_value": 100,
+                "required": False,
+            }
+        ],
+    },
 ]
 
 

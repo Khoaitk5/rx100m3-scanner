@@ -111,7 +111,8 @@ class CameraScannerBot(commands.Bot):
                 "• `/start` hoặc `!start` — Bật quét tự động mỗi 5 tiếng & quét ngay 1 lượt\n"
                 "• `/stop` hoặc `!stop` — Tạm dừng lịch quét tự động\n"
                 "• `/status` hoặc `!status` — Xem trạng thái & kết quả đợt quét gần nhất\n"
-                "• `/reset` hoặc `!reset` — Xóa sạch lịch sử `seen_items.json` để quét lại đầy đủ như mới"
+                "• `/reset` hoặc `!reset` — Xóa sạch lịch sử `seen_items.json` để quét lại đầy đủ như mới\n"
+                "• `/clear` hoặc `!clear` — Dọn sạch tin nhắn trong kênh chat hiện tại"
             ),
             inline=False,
         )
@@ -289,7 +290,21 @@ def create_bot(settings: Settings) -> CameraScannerBot:
                 _run_and_report(lambda text: interaction.followup.send(text))
             )
 
-    # ---------- Prefix Commands (!help, !start, !stop, !status, !reset) ----------
+    @bot.tree.command(name="clear", description="Dọn sạch tin nhắn trong kênh chat hiện tại")
+    @app_commands.describe(amount="Số tin nhắn gần nhất muốn xóa (mặc định 100)")
+    @app_commands.checks.has_permissions(manage_messages=True)
+    async def slash_clear(interaction: discord.Interaction, amount: int = 100) -> None:
+        if not isinstance(interaction.channel, discord.TextChannel):
+            await interaction.response.send_message("Lệnh này chỉ dùng trong kênh text.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        deleted = await interaction.channel.purge(limit=max(1, min(amount, 100)))
+        await interaction.followup.send(
+            f"🧹 Đã dọn sạch **{len(deleted)}** tin nhắn trong kênh này!",
+            ephemeral=True,
+        )
+
+    # ---------- Prefix Commands (!help, !start, !stop, !status, !reset, !clear) ----------
     @bot.command(name="help")
     async def prefix_help(ctx: commands.Context) -> None:
         await ctx.send(embed=bot.build_help_embed())
@@ -321,6 +336,15 @@ def create_bot(settings: Settings) -> CameraScannerBot:
                 color=0x3498DB,
             )
         )
+
+    @bot.command(name="clear")
+    @commands.has_permissions(manage_messages=True)
+    async def prefix_clear(ctx: commands.Context, amount: int = 100) -> None:
+        if isinstance(ctx.channel, discord.TextChannel):
+            deleted = await ctx.channel.purge(limit=max(1, min(amount, 100)) + 1)
+            msg = await ctx.send(f"🧹 Đã dọn sạch **{max(0, len(deleted) - 1)}** tin nhắn!")
+            await asyncio.sleep(4)
+            await msg.delete()
 
     return bot
 
