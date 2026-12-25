@@ -105,6 +105,35 @@ async function triggerWorkflowDispatch(env) {
   return res.ok || res.status === 204;
 }
 
+async function resetSeenItemsFile(env) {
+  const ref = env.GITHUB_REF || "main";
+  const getRes = await githubRequest(
+    env,
+    `/contents/data/seen_items.json?ref=${encodeURIComponent(ref)}`
+  );
+  let sha = null;
+  if (getRes.ok) {
+    const fileData = await getRes.json();
+    sha = fileData.sha || null;
+  } else if (getRes.status !== 404) {
+    return false;
+  }
+
+  const payload = {
+    message: "chore: reset seen_items.json via /reset [skip ci]",
+    content: btoa("{}\n"),
+    branch: ref,
+    ...(sha ? { sha } : {}),
+  };
+  const putRes = await githubRequest(
+    env,
+    "/contents/data/seen_items.json",
+    "PUT",
+    payload
+  );
+  return putRes.ok || putRes.status === 200 || putRes.status === 201;
+}
+
 function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
     status,
@@ -166,6 +195,7 @@ export default {
             "• `/start` — Bật lịch quét tự động mỗi 5 tiếng & kích hoạt quét ngay 1 lượt",
             "• `/stop` — Tạm dừng lịch quét tự động (không quét thêm cho đến khi gõ `/start`)",
             "• `/status` — Kiểm tra hệ thống đang BẬT hay TẮT",
+            "• `/reset` — Xóa sạch lịch sử `seen_items.json` để lần quét sau báo lại đầy đủ như mới (tùy chọn `scan_now: True` để quét ngay)",
           ].join("\n"),
           0x3498db
         );
@@ -221,6 +251,38 @@ export default {
             ? "🟢 **Đang BẬT** — Tự động quét mỗi 5 tiếng trên GitHub Actions."
             : "🔴 **Đang TẮT** — Gõ `/start` để bật lại.",
           enabled ? 0x2ecc71 : 0xe74c3c
+        );
+      }
+
+      if (cmd === "reset") {
+        const options = interaction.data?.options || [];
+        const scanNowOpt = options.find((o) => o.name === "scan_now");
+        const scanNow = Boolean(scanNowOpt?.value);
+
+        const resetOk = await resetSeenItemsFile(env);
+        if (!resetOk) {
+          return embedReply(
+            "⚠️ Không thể reset dữ liệu",
+            "Không cập nhật được `data/seen_items.json` trên GitHub. Vui lòng kiểm tra quyền `Contents: Read & Write` của `GITHUB_TOKEN`.",
+            0xe74c3c
+          );
+        }
+
+        if (scanNow) {
+          const dispatchOk = await triggerWorkflowDispatch(env);
+          if (dispatchOk) {
+            return embedReply(
+              "🔄 Đã reset dữ liệu & kích hoạt quét mới ngay!",
+              "Đã xóa sạch `data/seen_items.json` về `{}` và kích hoạt chạy quét lại toàn bộ máy từ đầu. Kết quả đầy đủ sẽ gửi về kênh trong ~1–2 phút!",
+              0x2ecc71
+            );
+          }
+        }
+
+        return embedReply(
+          "🔄 Đã reset sạch dữ liệu theo dõi!",
+          "Đã đặt lại `data/seen_items.json` về rỗng (`{}`). Lần quét tiếp theo (hoặc khi bạn gõ `/start`) sẽ quét và gửi lại đầy đủ tất cả máy phù hợp như mới!",
+          0x3498db
         );
       }
     }

@@ -110,7 +110,8 @@ class CameraScannerBot(commands.Bot):
                 "• `/help` hoặc `!help` — Xem hướng dẫn và cấu hình hiện tại\n"
                 "• `/start` hoặc `!start` — Bật quét tự động mỗi 5 tiếng & quét ngay 1 lượt\n"
                 "• `/stop` hoặc `!stop` — Tạm dừng lịch quét tự động\n"
-                "• `/status` hoặc `!status` — Xem trạng thái & kết quả đợt quét gần nhất"
+                "• `/status` hoặc `!status` — Xem trạng thái & kết quả đợt quét gần nhất\n"
+                "• `/reset` hoặc `!reset` — Xóa sạch lịch sử `seen_items.json` để quét lại đầy đủ như mới"
             ),
             inline=False,
         )
@@ -265,7 +266,30 @@ def create_bot(settings: Settings) -> CameraScannerBot:
     async def slash_status(interaction: discord.Interaction) -> None:
         await interaction.response.send_message(embed=bot.build_status_embed())
 
-    # ---------- Prefix Commands (!help, !start, !stop, !status) ----------
+    @bot.tree.command(name="reset", description="Xóa sạch lịch sử seen_items.json để quét lại đầy đủ như mới")
+    @app_commands.describe(scan_now="Chạy quét lại ngay lập tức sau khi reset?")
+    async def slash_reset(interaction: discord.Interaction, scan_now: bool = False) -> None:
+        bot.settings.seen_items_path.parent.mkdir(parents=True, exist_ok=True)
+        bot.settings.seen_items_path.write_text("{}\n", encoding="utf-8")
+        embed = discord.Embed(
+            title="🔄 Đã reset sạch dữ liệu theo dõi!",
+            description=(
+                "Đã đặt lại `data/seen_items.json` về rỗng (`{}`). "
+                + (
+                    "Đang chạy quét lại đầy đủ ngay bây giờ..."
+                    if scan_now
+                    else "Lần quét tiếp theo hoặc khi gõ `/start` sẽ báo lại đầy đủ như mới!"
+                )
+            ),
+            color=0x3498DB,
+        )
+        await interaction.response.send_message(embed=embed)
+        if scan_now:
+            asyncio.create_task(
+                _run_and_report(lambda text: interaction.followup.send(text))
+            )
+
+    # ---------- Prefix Commands (!help, !start, !stop, !status, !reset) ----------
     @bot.command(name="help")
     async def prefix_help(ctx: commands.Context) -> None:
         await ctx.send(embed=bot.build_help_embed())
@@ -285,6 +309,18 @@ def create_bot(settings: Settings) -> CameraScannerBot:
     @bot.command(name="status")
     async def prefix_status(ctx: commands.Context) -> None:
         await ctx.send(embed=bot.build_status_embed())
+
+    @bot.command(name="reset")
+    async def prefix_reset(ctx: commands.Context) -> None:
+        bot.settings.seen_items_path.parent.mkdir(parents=True, exist_ok=True)
+        bot.settings.seen_items_path.write_text("{}\n", encoding="utf-8")
+        await ctx.send(
+            embed=discord.Embed(
+                title="🔄 Đã reset sạch dữ liệu theo dõi!",
+                description="Đã đặt lại `data/seen_items.json` về rỗng (`{}`). Gõ `!start` hoặc `/start` để quét lại đầy đủ như mới!",
+                color=0x3498DB,
+            )
+        )
 
     return bot
 

@@ -25,6 +25,18 @@ COMMANDS = [
         "name": "status",
         "description": "Xem trạng thái bật/tắt của hệ thống quét",
     },
+    {
+        "name": "reset",
+        "description": "Xóa sạch lịch sử seen_items.json để quét lại đầy đủ như mới",
+        "options": [
+            {
+                "name": "scan_now",
+                "description": "Chạy quét lại ngay lập tức sau khi reset?",
+                "type": 5,
+                "required": False,
+            }
+        ],
+    },
 ]
 
 
