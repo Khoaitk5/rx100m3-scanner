@@ -548,13 +548,23 @@ class YahooAuctionsScraper:
         self._client = client
 
     @staticmethod
-    def build_search_url(keyword: str) -> str:
+    def build_search_url(
+        keyword: str, max_price_jpy: Optional[int] = None, digital_camera_only: bool = True
+    ) -> str:
         encoded = quote(keyword.strip(), safe="")
-        return f"{YAHOO_BASE_URL}/search/search/{encoded}/0?fr=auc_top"
+        params = [f"p={encoded}", "n=100"]
+        if digital_camera_only:
+            # 2084261633 = 家電、AV、カメラ > カメラ、光学機器 > デジタルカメラ
+            params.append("auccat=2084261633")
+        if max_price_jpy and max_price_jpy > 0:
+            params.append(f"aucmaxprice={int(max_price_jpy)}")
+        return f"{YAHOO_BASE_URL}/search/search?{'&'.join(params)}"
 
-    def search(self, keyword: str) -> List[Listing]:
+    def search(
+        self, keyword: str, max_price_jpy: Optional[int] = None
+    ) -> List[Listing]:
         """Fetch and parse listings for a given search keyword."""
-        url = self.build_search_url(keyword)
+        url = self.build_search_url(keyword, max_price_jpy=max_price_jpy)
         logger.info("Đang quét Yahoo Auctions Japan: %s", url)
 
         owns_client = self._client is None

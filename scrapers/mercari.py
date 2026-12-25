@@ -372,10 +372,17 @@ class MercariScraper:
         self.max_items = max_items
 
     @staticmethod
-    def build_search_url(keyword: str, english_ui: bool = True) -> str:
+    def build_search_url(
+        keyword: str,
+        english_ui: bool = True,
+        max_price_jpy: Optional[int] = None,
+    ) -> str:
         encoded = quote_plus(keyword.strip())
         prefix = "/en/search" if english_ui else "/search"
-        return f"{MERCARI_BASE_URL}{prefix}?keyword={encoded}&status=on_sale"
+        url = f"{MERCARI_BASE_URL}{prefix}?keyword={encoded}&status=on_sale"
+        if max_price_jpy and max_price_jpy > 0:
+            url += f"&price_max={int(max_price_jpy)}"
+        return url
 
     def _scrape_url(
         self, page: Any, url: str, keyword: str, page_is_jpy: bool
@@ -487,7 +494,9 @@ class MercariScraper:
             except Exception:
                 pass
 
-    def search(self, keyword: str) -> List[Listing]:
+    def search(
+        self, keyword: str, max_price_jpy: Optional[int] = None
+    ) -> List[Listing]:
         """Launch headless Chromium and scrape Mercari Japan for ``keyword``."""
         try:
             from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -497,7 +506,9 @@ class MercariScraper:
                 "Chưa cài đặt Playwright. Hãy chạy 'pip install playwright && playwright install chromium'."
             ) from exc
 
-        primary_url = self.build_search_url(keyword, english_ui=True)
+        primary_url = self.build_search_url(
+            keyword, english_ui=True, max_price_jpy=max_price_jpy
+        )
         logger.info("Đang quét Mercari Japan: %s", primary_url)
 
         try:
@@ -522,7 +533,9 @@ class MercariScraper:
                         page, primary_url, keyword=keyword, page_is_jpy=False
                     )
                     if not listings and saw_foreign:
-                        jp_url = self.build_search_url(keyword, english_ui=False)
+                        jp_url = self.build_search_url(
+                            keyword, english_ui=False, max_price_jpy=max_price_jpy
+                        )
                         logger.info(
                             "Mercari /en/search hiển thị ngoại tệ (USD). Chuyển sang bản JPY: %s",
                             jp_url,

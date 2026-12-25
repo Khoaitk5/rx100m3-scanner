@@ -196,13 +196,13 @@ JUNK_KEYWORDS: Tuple[str, ...] = (
     "DEFECTIVE",
 )
 
-# Additional strong junk indicators when scanning full descriptions
+# Strong junk/defect indicators when scanning product descriptions (outside legal disclaimers)
 DESCRIPTION_JUNK_KEYWORDS: Tuple[str, ...] = (
-    "ジャンク",
+    "ジャンク品",
+    "ジャンク扱い",
+    "完全ジャンク",
+    "ジャンクとして",
     "部品取り",
-    "難あり",
-    "訳あり",
-    "動作未確認",
     "電源入らず",
     "電源が入らない",
     "電源が入りません",
@@ -224,16 +224,28 @@ DESCRIPTION_JUNK_KEYWORDS: Tuple[str, ...] = (
     "画面が映らない",
     "水没",
     "不動品",
-    "通電のみ",
-    "通電確認のみ",
-    "現状品",
-    "現状渡し",
     "故障品",
     "破損あり",
-    "不具合あり",
-    "不具合があります",
     "E:62",
     "E:61",
+)
+
+# Section headers that begin generic seller legal/return/shipping disclaimers
+_DISCLAIMER_SECTION_RE = re.compile(
+    r"(?:【\s*(?:入札についての注意事項|注意事項|お取引について|発送詳細|支払詳細|お支払い方法)\s*】|"
+    r"■\s*(?:注意事項|発送詳細|支払詳細|お支払い方法))"
+)
+
+# Individual disclaimer sentences (standard Japanese reseller boilerplate)
+_DISCLAIMER_SENTENCE_RE = re.compile(
+    r"[^。\n]*(?:返品(?:対応)?(?:は|に)?(?:いたしかね|対応いたしかね|不可|お断り)|"
+    r"ノークレーム|ノーリターン|認識でお願い|ご理解の上.*入札|"
+    r"動作未確認の商品についても|不具合があっても)[^。\n]*[。\n]?"
+)
+
+# Explicit confirmation that the camera works normally
+_WORKING_CONFIRMATION_RE = re.compile(
+    r"動作確認済|正常に作動|正常に動作|問題なく動作|基本動作を確認済|撮影.*確認済|通電[、・\s]*シャッターOK"
 )
 
 # Official condition codes/labels that indicate poor / junk condition
@@ -313,7 +325,8 @@ _INCLUSION_SUFFIX_RE = re.compile(
 
 # Condition highlights extracted from product descriptions
 _CONDITION_SIGNALS: Tuple[Tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"動作確認済|動作良好|動作OK|問題なく動作|正常に動作|全機能.*確認|撮影.*確認済|シャッター.*OK"), "✅ Đã test hoạt động"),
+    (re.compile(r"動作確認済|動作良好|動作OK|問題なく動作|正常に動作|正常に作動|全機能.*確認|撮影.*確認済|シャッター.*OK"), "✅ Đã test hoạt động"),
+    (re.compile(r"詳細.*未確認|通電のみ|通電は確認.*未確認"), "⚠️ Mới test nguồn, chưa test hết chức năng"),
     (re.compile(r"美品|極上品|綺麗|きれい|目立つ傷(?:は|も)?(?:なし|無し|ありませ)|使用感(?:が|は)?少な"), "✨ Ngoại hình đẹp"),
     (re.compile(r"小傷|細かな傷|細かい傷|スレ|擦れ|使用感|塗装剥がれ|塗装ハゲ|小スレ"), "🔸 Có trầy xước/dấu sử dụng"),
     (re.compile(r"凹み|へこみ|打痕|アタリ|あたり"), "🔸 Có vết cấn/móp nhẹ"),
@@ -425,6 +438,18 @@ def is_accessory(title: str, category: str = "") -> bool:
     return False
 
 
+def _strip_description_disclaimers(description: str) -> str:
+    """Remove generic Japanese seller legal/return-policy boilerplate before defect checks."""
+    norm = normalize_text(description)
+    # Truncate at standard disclaimer/shipping/payment section headers
+    match = _DISCLAIMER_SECTION_RE.search(norm)
+    if match:
+        norm = norm[: match.start()]
+    # Remove standalone boilerplate disclaimer sentences
+    norm = _DISCLAIMER_SENTENCE_RE.sub(" ", norm)
+    return norm
+
+
 def is_junk_text(
     title: str, description: str = "", official_condition: str = ""
 ) -> bool:
@@ -442,13 +467,17 @@ def is_junk_text(
                 return True
 
     if description:
-        norm_desc = normalize_text(description)
-        # Strip negated defect phrases (e.g., "不具合はありません", "破損なし") before checking
-        cleaned_desc = _NEGATED_DEFECT_RE.sub("", norm_desc)
+        core_desc = _strip_description_disclaimers(description)
+        # Strip negated defect phrases (e.g., "不具合はありません", "破損なし")
+        cleaned_desc = _NEGATED_DEFECT_RE.sub("", core_desc)
         upper_desc = cleaned_desc.upper()
         for kw in DESCRIPTION_JUNK_KEYWORDS:
             if kw.upper() in upper_desc:
                 return True
+
+        # Only treat "動作未確認" in description as junk if the description does NOT confirm working
+        if "動作未確認" in cleaned_desc and not _WORKING_CONFIRMATION_RE.search(core_desc):
+            return True
 
     return False
 
@@ -528,6 +557,12 @@ def apply_detail_analysis(
     for item in listings:
         # Detail page often exposes exact category breadcrumb
         if is_non_camera_category(item.category):
+            logger.info(
+                "Loại sau đọc chi tiết [%s] (sai danh mục: '%s'): %s",
+                item.unique_key,
+                item.category,
+                item.title,
+            )
             dropped_accessory += 1
             continue
 
@@ -540,6 +575,12 @@ def apply_detail_analysis(
         item.condition_label = condition_label
 
         if hide_junk and is_junk:
+            logger.info(
+                "Loại sau đọc chi tiết [%s] (Junk/lỗi trong mô tả, cond='%s'): %s",
+                item.unique_key,
+                item.official_condition,
+                item.title,
+            )
             dropped_junk += 1
             continue
 

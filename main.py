@@ -108,11 +108,12 @@ def execute_scan(
     alerted_sources: Set[str] = set()
     source_errors: List[str] = []
 
-    # 4. Scrape each source independently so failure on one does not stop the other
+    # 4. Scrape each source independently (with server-side JPY price cap + small buffer)
+    search_max_jpy = int(cfg.max_price_vnd / fx.rate) + 1500
     for source_name, scraper in scrapers:
         for keyword in cfg.keywords:
             try:
-                items = scraper.search(keyword)
+                items = scraper.search(keyword, max_price_jpy=search_max_jpy)
                 raw_listings.extend(items)
             except ScraperBlockedError as exc:
                 msg = str(exc)

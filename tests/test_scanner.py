@@ -71,6 +71,7 @@ class TestFilters(unittest.TestCase):
                 self.assertFalse(is_accessory(title))
 
     def test_description_junk_and_negation(self) -> None:
+        # Negated defects -> NOT junk
         self.assertFalse(
             is_junk_text(
                 "SONY DSC-RX100M3",
@@ -78,10 +79,26 @@ class TestFilters(unittest.TestCase):
                 official_condition="目立った傷や汚れなし",
             )
         )
-        self.assertTrue(
+        # Working camera with standard reseller legal disclaimer footer -> NOT junk
+        self.assertFalse(
+            is_junk_text(
+                "SONY DSC-RX100M5A",
+                description="本商品は動作確認済みで、正常に作動することを確認しております。動作未確認の商品についても、返品対応はいたしかねます。",
+                official_condition="やや傷や汚れあり",
+            )
+        )
+        self.assertFalse(
             is_junk_text(
                 "SONY DSC-RX100M3 #1194",
-                description="不具合があってもそもそもジャンクの認識でお願いいたします。",
+                description="【動作】通電、シャッターOKでした。\n【入札についての注意事項】\n※不具合があってもそもそもジャンクの認識でお願いいたします。",
+                official_condition="やや傷や汚れあり",
+            )
+        )
+        # Truly defective description -> JUNK
+        self.assertTrue(
+            is_junk_text(
+                "SONY DSC-RX100M3",
+                description="電源が入りません。部品取り・ジャンク扱いでお願いします。",
                 official_condition="やや傷や汚れあり",
             )
         )
