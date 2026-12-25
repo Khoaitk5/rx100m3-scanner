@@ -57,6 +57,8 @@ class TestFilters(unittest.TestCase):
             "ソニー(SONY)デジタルカメラCyber-shotDSC-RX100M7/RX100M6/RX100M5/RX100M4/RX100M3/RX100",
             "ソニー SONY AC-UD10",
             "SONY VCT-SRG1",
+            "ds-（まとめ）ケンコー・トキナー エキプロ Escorte ソニ- RX100V/IV/RX1RII用 KEN81705〔×2セット〕",
+            "SONY RX100M3用 何かパーツ",
         ]
         for title in accessories:
             with self.subTest(title=title):

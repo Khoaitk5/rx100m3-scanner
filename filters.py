@@ -114,6 +114,26 @@ STRICT_ACCESSORY_KEYWORDS: Tuple[str, ...] = (
     "リモートシャッター",
     "リモートコマンダー",
     "レリーズ",
+    "エキプロ",
+    "ESCORTE",
+    "ケンコー・トキナー",
+    "ケンコートキナー",
+    "ケンコー",
+    "KENKO",
+    "ハクバ",
+    "HAKUBA",
+    "エツミ",
+    "ETSUMI",
+    "JJC",
+    "SMALLRIG",
+    "GARIZ",
+    "NINOLITE",
+    "ROWA",
+    "ロワジャパン",
+    "ミヤビックス",
+    "PDA工房",
+    "GRAMAS",
+    "ULANZI",
     "ハウジング",
     "元箱のみ",
     "箱のみ",
@@ -427,18 +447,28 @@ def matches_target_keyword(title: str, keyword: str) -> bool:
     return kw_clean in norm_title.lower().replace(" ", "")
 
 
+# Matches "<camera/model>...用" (e.g. "RX100M3用", "RX100V/IV/RX1RII用", "ソニーRX100用")
+# which unconditionally indicates an accessory MADE FOR the camera, never the camera itself.
+_FOR_MODEL_SUFFIX_RE = re.compile(
+    r"(?:RX100[^\s、。]{0,24}|サイバーショット[^\s、。]{0,16}|CYBER-?SHOT[^\s、。]{0,16})用(?:\b|[\s　【〔(（/／・]|$)",
+    re.IGNORECASE,
+)
+
+
 def is_multi_model_spam(title: str) -> bool:
-    """Return True if the title lists >= 3 distinct camera models (typical of accessories/dropshippers)."""
+    """Return True if the title lists >= 3 distinct camera models or slash-separated RX100 generations."""
     norm_title = normalize_text(title).upper()
-    # Normalize whitespace inside tokens so "RX100 M3" and "RX100M3" count as one model
     matches = {
         re.sub(r"\s+", "", m.group(0))
         for m in _CAMERA_MODEL_TOKENS_RE.finditer(norm_title)
     }
     if len(matches) >= 3:
         return True
-    # Catch slash-separated RX100 generation lists like "RX100M5/RX100M4/RX100M3" or "RX100M3/M4/M5"
-    if re.search(r"RX100\s*M[1-7]\s*[/／・,]\s*(?:RX100\s*)?M[1-7]", norm_title):
+    # Catch slash-separated RX100 generation lists like "RX100M5/M4/M3" or "RX100V/IV/RX1RII"
+    if re.search(
+        r"RX100\s*(?:M[1-7]A?|VII|VI|IV|III|II|VA?)\s*[/／・,]\s*(?:RX100\s*)?(?:M[1-7]A?|VII|VI|IV|III|II|VA?)",
+        norm_title,
+    ):
         return True
     return False
 
@@ -472,6 +502,9 @@ def is_accessory(title: str, category: str = "", keyword: str = "") -> bool:
         return True
 
     if is_multi_model_spam(title):
+        return True
+
+    if _FOR_MODEL_SUFFIX_RE.search(normalize_text(title)):
         return True
 
     if keyword and not matches_target_keyword(title, keyword):
