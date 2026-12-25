@@ -102,6 +102,9 @@ class TestFilters(unittest.TestCase):
         self.assertTrue(
             is_accessory("Panasonic DMC-TX1用 保護シート", keyword="tx1")
         )
+        self.assertTrue(
+            is_accessory("TC112→Panasonic DMC-TX1 / DMCTX1 MC-GX7M", keyword="tx1")
+        )
 
     def test_lumix_lx10_lx9_lx15_matching_and_lx100_exclusion(self) -> None:
         self.assertFalse(

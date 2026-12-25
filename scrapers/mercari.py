@@ -376,12 +376,12 @@ class MercariScraper:
         keyword: str,
         english_ui: bool = True,
         max_price_jpy: Optional[int] = None,
-        min_price_jpy: int = 5000,
+        min_price_jpy: int = 8000,
     ) -> str:
         encoded = quote_plus(keyword.strip())
         prefix = "/en/search" if english_ui else "/search"
         url = f"{MERCARI_BASE_URL}{prefix}?keyword={encoded}&status=on_sale"
-        # Skip < 5,000 JPY on Mercari so cheap accessories don't crowd real cameras out of top 60
+        # Skip < 8,000 JPY on Mercari so cheap accessories don't crowd real cameras out of top 60
         if min_price_jpy and min_price_jpy > 0:
             url += f"&price_min={int(min_price_jpy)}"
         if max_price_jpy and max_price_jpy > 0:

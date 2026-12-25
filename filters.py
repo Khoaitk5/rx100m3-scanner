@@ -500,6 +500,15 @@ def matches_target_keyword(title: str, keyword: str) -> bool:
     return kw_clean in norm_title.lower().replace(" ", "")
 
 
+# Matches dropshipper cable/charger/battery SKU prefixes like "TC112→Panasonic...", "KC02→SONY..."
+_ACCESSORY_SKU_PREFIX_RE = re.compile(
+    r"^[A-Z]{1,4}[0-9]{2,5}[A-Z]?\s*[→⇒➡]", re.IGNORECASE
+)
+
+# Minimum realistic JPY price for a working camera body on Mercari (fixed-price marketplace).
+# Yahoo Auctions is NOT subject to this floor because Yahoo has legitimate 1-yen start auctions.
+MERCARI_MIN_CAMERA_PRICE_JPY = 8000
+
 # Matches "<camera/model>...用" (e.g. "RX100M3用", "RX100V/IV/RX1RII用", "DMC-TX1用", "LUMIX TX1用")
 # which unconditionally indicates an accessory MADE FOR the camera, never the camera itself.
 _FOR_MODEL_SUFFIX_RE = re.compile(
@@ -560,7 +569,11 @@ def is_accessory(title: str, category: str = "", keyword: str = "") -> bool:
     if is_multi_model_spam(title):
         return True
 
-    if _FOR_MODEL_SUFFIX_RE.search(normalize_text(title)):
+    norm_title_check = normalize_text(title)
+    if _ACCESSORY_SKU_PREFIX_RE.search(norm_title_check):
+        return True
+
+    if _FOR_MODEL_SUFFIX_RE.search(norm_title_check):
         return True
 
     if keyword and not matches_target_keyword(title, keyword):
@@ -804,6 +817,11 @@ def filter_and_enrich_listings(
     for item in listings:
         if item.price_jpy <= 0:
             skipped_invalid += 1
+            continue
+
+        # Fixed-price Mercari listings under 8,000 JPY are accessories/parts, not working 1-inch cameras
+        if item.source == "mercari" and item.price_jpy < MERCARI_MIN_CAMERA_PRICE_JPY:
+            skipped_accessory += 1
             continue
 
         if is_accessory(item.title, item.category, keyword=item.keyword):
