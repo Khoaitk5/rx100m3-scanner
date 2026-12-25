@@ -110,6 +110,7 @@ STRICT_ACCESSORY_KEYWORDS: Tuple[str, ...] = (
     "BC-TRX",
     "ACC-TRBX",
     "DMW-BLG10",
+    "DMW-BLH7",
     "DMW-BLE9",
     "DE-A99",
     "DE-A98",
@@ -117,6 +118,8 @@ STRICT_ACCESSORY_KEYWORDS: Tuple[str, ...] = (
     "DMW-DCC11",
     "DMW-BCSK",
     "DMW-CT85",
+    "DMW-CLX9",
+    "取り外し品",
     "ハンドグリップ",
     "ハンドグリプ",
     "リモートシャッター",
@@ -397,7 +400,7 @@ def normalize_text(text: str) -> str:
 # (e.g. "RX100M7/RX100M6/RX100M5/RX100M4/RX100M3" or "ZV-1 A7C A7SIII ZV-E10 RX100 A6700")
 _CAMERA_MODEL_TOKENS_RE = re.compile(
     r"(?:RX100\s*M[1-7]A?|RX100\s*(?:VII|VI|IV|III|II|V)\b|ZV-1[FG]?|ZV-E10|A7[A-Z0-9]{0,4}|"
-    r"A6[0-9]{3}|ILCE-[A-Z0-9-]+|HX[0-9]{2,3}|WX[0-9]{3}|LX100M?2?|TZ95|TZ100|ZS100|TX1\b|TX2\b|GH7|X-T[0-9]{2,3}|X-H1|XF10)",
+    r"A6[0-9]{3}|ILCE-[A-Z0-9-]+|HX[0-9]{2,3}|WX[0-9]{3}|LX100M?2?|LX9\b|LX10\b|LX15\b|TZ95|TZ100|ZS100|TX1\b|TX2\b|GH7|X-T[0-9]{2,3}|X-H1|XF10)",
     re.IGNORECASE,
 )
 
@@ -409,7 +412,13 @@ _LUMIX_TX1_ALIAS_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Wrong-brand collision guards (e.g. Casio EX-ZS100 and Sony DSC-TX1 are NOT Panasonic Lumix TX1/ZS100!)
+_LUMIX_LX10_ALIAS_RE = re.compile(
+    r"(?:(?:DMC|DC)-?(?:LX9|LX10|LX15)(?![0-9])|"
+    r"(?:LUMIX|ルミックス|PANASONIC|パナソニック)[^\n]{0,30}(?<![A-Z0-9])(?:LX9|LX10|LX15)(?![0-9]))",
+    re.IGNORECASE,
+)
+
+# Wrong-brand collision guards (e.g. Casio EX-ZS100 and Sony DSC-TX1 are NOT Panasonic Lumix!)
 _TX1_WRONG_BRAND_RE = re.compile(
     r"(?:CASIO|カシオ|EXILIM|EX-?ZS100|DSC-?TX1|SONY|ソニー|サイバーショット|CYBER-?SHOT)",
     re.IGNORECASE,
@@ -436,10 +445,15 @@ _MODEL_ALIAS_PATTERNS: dict[str, re.Pattern[str]] = {
     "lumixtx1": _LUMIX_TX1_ALIAS_RE,
     "tz100": _LUMIX_TX1_ALIAS_RE,
     "zs100": _LUMIX_TX1_ALIAS_RE,
+    "lx10": _LUMIX_LX10_ALIAS_RE,
+    "lx9": _LUMIX_LX10_ALIAS_RE,
+    "lx15": _LUMIX_LX10_ALIAS_RE,
+    "dmc-lx9": _LUMIX_LX10_ALIAS_RE,
+    "lumixlx10": _LUMIX_LX10_ALIAS_RE,
 }
 
 # Search query expansions so listings using Roman numerals or regional names
-# (RX100 III / RX100V / RX100M5A / DMC-TX1 / LUMIX TZ100 / LUMIX ZS100) are never missed.
+# (RX100 III / RX100V / DMC-TX1 / DMC-LX9 / DMC-LX10 / DMC-LX15) are never missed.
 _SEARCH_QUERY_EXPANSIONS: dict[str, Tuple[str, ...]] = {
     "rx100m3": ("rx100m3", "rx100iii"),
     "rx100m5": ("rx100m5", "rx100v", "rx100m5a"),
@@ -451,6 +465,11 @@ _SEARCH_QUERY_EXPANSIONS: dict[str, Tuple[str, ...]] = {
     "lumixtx1": ("DMC-TX1", "LUMIX TX1", "LUMIX TZ100", "LUMIX ZS100"),
     "tz100": ("DMC-TX1", "LUMIX TX1", "LUMIX TZ100", "LUMIX ZS100"),
     "zs100": ("DMC-TX1", "LUMIX TX1", "LUMIX TZ100", "LUMIX ZS100"),
+    "lx10": ("DMC-LX9", "LUMIX LX9", "DMC-LX10", "DMC-LX15"),
+    "lx9": ("DMC-LX9", "LUMIX LX9", "DMC-LX10", "DMC-LX15"),
+    "lx15": ("DMC-LX9", "LUMIX LX9", "DMC-LX10", "DMC-LX15"),
+    "dmc-lx9": ("DMC-LX9", "LUMIX LX9", "DMC-LX10", "DMC-LX15"),
+    "lumixlx10": ("DMC-LX9", "LUMIX LX9", "DMC-LX10", "DMC-LX15"),
 }
 
 
@@ -486,6 +505,7 @@ def matches_target_keyword(title: str, keyword: str) -> bool:
 _FOR_MODEL_SUFFIX_RE = re.compile(
     r"(?:RX100[^\s、。]{0,24}|サイバーショット[^\s、。]{0,16}|CYBER-?SHOT[^\s、。]{0,16}|"
     r"DMC-?TX1[^\s、。]{0,16}|TX1[^\s、。]{0,16}|TZ100[^\s、。]{0,16}|ZS100[^\s、。]{0,16}|"
+    r"DMC-?LX9[^\s、。]{0,16}|LX9[^\s、。]{0,12}|LX10[^\s、。]{0,12}|LX15[^\s、。]{0,12}|"
     r"LUMIX[^\s、。]{0,16}|ルミックス[^\s、。]{0,16})用(?:\b|[\s　【〔(（/／・]|$)",
     re.IGNORECASE,
 )

@@ -103,6 +103,27 @@ class TestFilters(unittest.TestCase):
             is_accessory("Panasonic DMC-TX1用 保護シート", keyword="tx1")
         )
 
+    def test_lumix_lx10_lx9_lx15_matching_and_lx100_exclusion(self) -> None:
+        self.assertFalse(
+            is_accessory("コンパクトデジタルカメラ Panasonic LUMIX DMC-LX9", keyword="lx10")
+        )
+        self.assertFalse(
+            is_accessory("Panasonic LUMIX DMC-LX10 Digital Camera", keyword="lx10")
+        )
+        self.assertFalse(
+            is_accessory("Panasonic LUMIX DMC-LX15 ブラック", keyword="lx10")
+        )
+        # Must NOT confuse LX100 / LX5 / LX7 with LX10/LX9!
+        self.assertTrue(
+            is_accessory("Panasonic LUMIX DMC-LX100 コンパクトデジタルカメラ", keyword="lx10")
+        )
+        self.assertTrue(
+            is_accessory("Panasonic LUMIX DMC-LX5 ブラック", keyword="lx10")
+        )
+        self.assertTrue(
+            is_accessory("DMW-BLH7 互換バッテリー DMC-LX9対応", keyword="lx10")
+        )
+
     def test_description_junk_and_negation(self) -> None:
         # Negated defects -> NOT junk
         self.assertFalse(
