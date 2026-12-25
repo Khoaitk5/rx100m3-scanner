@@ -450,9 +450,13 @@ def parse_yahoo_search_html(
 
 
 def parse_yahoo_detail_html(html: str) -> Dict[str, Any]:
-    """Extract conditionName, description text, remaining time, and category from a Yahoo detail page."""
+    """Extract condition, description, live price/bids, status, remaining time, and category from a Yahoo detail page."""
     soup = BeautifulSoup(html, "html.parser")
     result: Dict[str, Any] = {
+        "title": "",
+        "price_jpy": None,
+        "bids": None,
+        "status": "",
         "official_condition": "",
         "description": "",
         "category": "",
@@ -474,6 +478,22 @@ def parse_yahoo_detail_html(html: str) -> Dict[str, Any]:
                 .get("item", {})
             )
             if isinstance(detail, dict) and detail:
+                result["title"] = str(detail.get("title") or "").strip()
+                price_raw = detail.get("price")
+                if isinstance(price_raw, (int, float)):
+                    result["price_jpy"] = int(price_raw)
+                elif price_raw is not None:
+                    result["price_jpy"] = _parse_int_from_text(str(price_raw))
+
+                bids_raw = detail.get("bids")
+                if bids_raw is None:
+                    bids_raw = detail.get("bidCount")
+                if isinstance(bids_raw, (int, float)):
+                    result["bids"] = int(bids_raw)
+                elif bids_raw is not None:
+                    result["bids"] = _parse_int_from_text(str(bids_raw))
+
+                result["status"] = str(detail.get("status") or "").strip().lower()
                 result["official_condition"] = str(
                     detail.get("conditionName") or detail.get("itemCondition") or ""
                 ).strip()
@@ -622,3 +642,44 @@ class YahooAuctionsScraper:
         finally:
             if owns_client:
                 http.close()
+
+    def fetch_tracked_statuses(
+        self, item_ids: List[str], max_items: int = 15
+    ) -> Dict[str, Dict[str, Any]]:
+        """Fetch live status (price, bids, remaining time, open/closed) for specific Yahoo auction IDs."""
+        targets = item_ids[:max_items]
+        if not targets:
+            return {}
+
+        logger.info(
+            "Đang kiểm tra trạng thái trực tiếp cho %d phiên Yahoo Auctions đang theo dõi...",
+            len(targets),
+        )
+        results: Dict[str, Dict[str, Any]] = {}
+        owns_client = self._client is None
+        http = self._client or httpx.Client(
+            headers=DEFAULT_HEADERS,
+            timeout=min(self.timeout_sec, 15),
+            follow_redirects=True,
+        )
+        try:
+            for idx, item_id in enumerate(targets):
+                url = f"{YAHOO_ITEM_BASE_URL}{item_id}"
+                try:
+                    resp = http.get(url)
+                    if resp.status_code == 404:
+                        results[item_id] = {"status": "closed"}
+                    elif resp.status_code == 200:
+                        parsed = parse_yahoo_detail_html(resp.text)
+                        parsed["url"] = url
+                        results[item_id] = parsed
+                except Exception as exc:
+                    logger.warning(
+                        "Không kiểm tra được trạng thái Yahoo %s: %s", item_id, exc
+                    )
+                if idx < len(targets) - 1:
+                    time.sleep(0.3)
+        finally:
+            if owns_client:
+                http.close()
+        return results

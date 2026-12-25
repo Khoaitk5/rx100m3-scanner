@@ -21,7 +21,13 @@ from filters import (
     is_junk_text,
 )
 from models import Listing, ScraperBlockedError
-from notifier import COLOR_JUNK, COLOR_NORMAL, DiscordNotifier, build_listing_embed
+from notifier import (
+    COLOR_JUNK,
+    COLOR_NORMAL,
+    DiscordNotifier,
+    build_listing_embed,
+    build_watchlist_embed,
+)
 from scrapers.mercari import parse_mercari_api_items, parse_mercari_dom_items
 from scrapers.yahoo import (
     format_remaining_seconds,
@@ -230,6 +236,55 @@ class TestStorage(unittest.TestCase):
                 [auction], 161.0, closing_soon_hours=12.0, now=t0 + timedelta(hours=27)
             )
             self.assertEqual(later_3h, [])
+
+    def test_watchlist_tracks_bids_price_deltas_over_budget_and_ended(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "seen_items.json"
+            storage = SeenStorage(path)
+            t0 = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
+            end_active = int((t0 + timedelta(hours=20)).timestamp())
+            end_over = int((t0 + timedelta(hours=15)).timestamp())
+
+            a1 = Listing(
+                "y1", "yahoo", "RX100M3 Active", "https://page.auctions.yahoo.co.jp/jp/auction/y1",
+                25000, bids=3, time_left="20 giờ", end_time_epoch=end_active, keyword="rx100m3",
+            )
+            a2 = Listing(
+                "y2", "yahoo", "RX100M3 OverBudget", "https://page.auctions.yahoo.co.jp/jp/auction/y2",
+                28000, bids=5, time_left="15 giờ", end_time_epoch=end_over, keyword="rx100m3",
+            )
+            storage.mark_notified([a1, a2], now=t0)
+
+            # Next scan 5h later: y1 got +2 bids and +2000 JPY (still <= 5M VND); y2 jumped to 35000 (> 5M VND)
+            t1 = t0 + timedelta(hours=5)
+            live = {
+                "yahoo:y1": Listing(
+                    "y1", "yahoo", "RX100M3 Active", "https://page.auctions.yahoo.co.jp/jp/auction/y1",
+                    27000, bids=5, time_left="15 giờ", end_time_epoch=end_active, keyword="rx100m3",
+                ),
+                "yahoo:y2": Listing(
+                    "y2", "yahoo", "RX100M3 OverBudget", "https://page.auctions.yahoo.co.jp/jp/auction/y2",
+                    35000, bids=10, time_left="10 giờ", end_time_epoch=end_over, keyword="rx100m3",
+                ),
+            }
+            updates = storage.build_watchlist_updates(
+                live_by_key=live,
+                yahoo_detail_statuses={},
+                exchange_rate=161.0,
+                max_price_vnd=5_000_000,
+                closing_soon_hours=12.0,
+                now=t1,
+            )
+            by_id = {u.item_id: u for u in updates}
+            self.assertEqual(by_id["y1"].status, "active")
+            self.assertEqual(by_id["y1"].price_delta_jpy, 2000)
+            self.assertEqual(by_id["y1"].bids_delta, 2)
+            self.assertEqual(by_id["y2"].status, "over_budget")
+            self.assertFalse(storage.records["yahoo:y2"]["tracking_active"])
+
+            embed = build_watchlist_embed(updates, max_price_vnd=5_000_000, exchange_rate=161.0)
+            self.assertIn("Vẫn đạt yêu cầu", embed["description"])
+            self.assertIn("Vừa vượt ngưỡng", embed["description"])
 
 
 class TestScrapersAndNotifier(unittest.TestCase):

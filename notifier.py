@@ -9,13 +9,14 @@ from typing import List, Sequence
 
 import httpx
 
-from models import Listing
+from models import Listing, TrackedItemUpdate
 
 logger = logging.getLogger(__name__)
 
 COLOR_NORMAL = 0x2ECC71  # Green for working / normal listings
 COLOR_JUNK = 0xE67E22  # Orange-red for Junk / defective listings
 COLOR_CLOSING_SOON = 0xED4245  # Bright Red for IMPORTANT closing-soon auctions (<= 12h)
+COLOR_WATCHLIST = 0x3498DB  # Blue for periodic watchlist status dashboard
 COLOR_ALERT = 0xE74C3C  # Red for scraper error / CAPTCHA alerts
 
 MAX_TITLE_LEN = 250
@@ -368,13 +369,15 @@ class DiscordNotifier:
         total_scraped: int,
         total_notified: int,
         exchange_rate: float,
+        max_price_vnd: int = 5_000_000,
         source_errors_count: int = 0,
+        watchlist_updates: Sequence[TrackedItemUpdate] = (),
     ) -> bool:
-        """Tag the configured Discord user when a scan run finishes."""
-        if not self.mention_user_id:
+        """Send completion summary (+ live Watchlist Embed) and tag the user."""
+        if not self.mention_user_id and not watchlist_updates:
             return False
 
-        mention = f"<@{self.mention_user_id}>"
+        mention = f"<@{self.mention_user_id}> " if self.mention_user_id else ""
         error_note = (
             f" • ⚠️ {source_errors_count} lỗi sàn"
             if source_errors_count > 0
@@ -382,17 +385,139 @@ class DiscordNotifier:
         )
         if total_notified > 0:
             content = (
-                f"{mention} ✅ **Quét xong!** Đã gửi **{total_notified}** tin phù hợp "
+                f"{mention}✅ **Quét xong!** Đã gửi **{total_notified}** tin mới/cập nhật "
                 f"(đã quét {total_scraped} tin • tỷ giá `1 JPY ≈ {exchange_rate:.2f} VND`{error_note})."
             )
         else:
             content = (
-                f"{mention} ✅ **Quét xong!** Hiện chưa có tin mới hoặc giảm giá ≥ 5% phù hợp "
+                f"{mention}✅ **Quét xong!** Hiện chưa có tin mới hoặc giảm giá ≥ 5% "
                 f"(đã quét {total_scraped} tin • tỷ giá `1 JPY ≈ {exchange_rate:.2f} VND`{error_note})."
             )
 
-        payload = {
-            "content": content,
-            "allowed_mentions": {"users": [self.mention_user_id]},
-        }
+        payload: dict = {"content": content}
+        if self.mention_user_id:
+            payload["allowed_mentions"] = {"users": [self.mention_user_id]}
+
+        if watchlist_updates:
+            watchlist_embed = build_watchlist_embed(
+                watchlist_updates,
+                max_price_vnd=max_price_vnd,
+                exchange_rate=exchange_rate,
+            )
+            payload["embeds"] = [watchlist_embed]
+
         return self._post_payload(payload)
+
+
+def _format_watchlist_line(item: TrackedItemUpdate) -> str:
+    short_title = _truncate(item.title, 62)
+    kw_tag = f" `{item.keyword}`" if item.keyword else ""
+    src_icon = "🔨" if item.source == "yahoo" else "🛒"
+
+    if item.status == "closing_soon":
+        badge = "🚨"
+    elif item.status == "active":
+        badge = "🟢"
+    elif item.status == "over_budget":
+        badge = "❌"
+    else:
+        badge = "🏁"
+
+    # Price + delta vs previous scan
+    if item.current_price_jpy is not None:
+        vnd_part = (
+            f" (~{_fmt_vnd(item.current_price_vnd)})"
+            if item.current_price_vnd is not None
+            else ""
+        )
+        if item.price_delta_jpy > 0:
+            delta_str = f" `↑+{_fmt_jpy(item.price_delta_jpy)}`"
+        elif item.price_delta_jpy < 0:
+            delta_str = f" `↓-{_fmt_jpy(abs(item.price_delta_jpy))}`"
+        else:
+            delta_str = ""
+        price_str = f"**{_fmt_jpy(item.current_price_jpy)}**{vnd_part}{delta_str}"
+    else:
+        price_str = "Không rõ giá"
+
+    # Bids + delta (Yahoo)
+    bid_part = ""
+    if item.source == "yahoo":
+        if item.current_bids is not None:
+            if item.bids_delta and item.bids_delta > 0:
+                bid_part = f" • 📊 **{item.current_bids} bid** `(+{item.bids_delta})`"
+            else:
+                bid_part = f" • 📊 {item.current_bids} bid"
+
+    # Remaining time (Yahoo)
+    time_part = ""
+    if item.source == "yahoo":
+        if item.status == "ended":
+            time_part = " • **Đã kết thúc**"
+        elif item.time_left and item.end_time_epoch:
+            time_part = f" • ⏳ {item.time_left} (<t:{item.end_time_epoch}:R>)"
+        elif item.end_time_epoch:
+            time_part = f" • ⏳ <t:{item.end_time_epoch}:R>"
+        elif item.time_left:
+            time_part = f" • ⏳ {item.time_left}"
+    elif item.status == "sold":
+        time_part = " • **Đã bán / ẩn tin**"
+
+    over_note = " • **VƯỢT NGƯỠNG!**" if item.status == "over_budget" else ""
+
+    return (
+        f"{badge} {src_icon} [{short_title}]({item.url}){kw_tag}\n"
+        f"└ 💰 {price_str}{bid_part}{time_part}{over_note}"
+    )
+
+
+def build_watchlist_embed(
+    updates: Sequence[TrackedItemUpdate],
+    max_price_vnd: int,
+    exchange_rate: float,
+) -> dict:
+    """Build a compact Discord Embed showing live bid/price/time updates of tracked items."""
+    closing_or_active = [u for u in updates if u.status in ("closing_soon", "active")]
+    over_budget = [u for u in updates if u.status == "over_budget"]
+    finished = [u for u in updates if u.status in ("ended", "sold")]
+
+    sections: List[str] = []
+
+    if closing_or_active:
+        lines = [_format_watchlist_line(u) for u in closing_or_active[:12]]
+        if len(closing_or_active) > 12:
+            lines.append(f"*...và {len(closing_or_active) - 12} máy khác vẫn đang mở.*")
+        sections.append(
+            f"**📌 Vẫn đạt yêu cầu (≤ {_fmt_vnd(max_price_vnd)}) — {len(closing_or_active)} máy:**\n"
+            + "\n".join(lines)
+        )
+
+    if over_budget:
+        lines = [_format_watchlist_line(u) for u in over_budget[:6]]
+        sections.append(
+            f"**❌ Vừa vượt ngưỡng (> {_fmt_vnd(max_price_vnd)}) — ngừng theo dõi:**\n"
+            + "\n".join(lines)
+        )
+
+    if finished:
+        lines = [_format_watchlist_line(u) for u in finished[:6]]
+        sections.append(
+            "**🏁 Đã kết thúc / đã bán — ngừng theo dõi:**\n" + "\n".join(lines)
+        )
+
+    description = _truncate("\n\n".join(sections), 3950)
+    has_urgent = any(u.status == "closing_soon" for u in updates)
+
+    return {
+        "title": "📋 Cập nhật các máy đang theo dõi từ lần quét trước",
+        "description": description,
+        "color": COLOR_CLOSING_SOON if has_urgent else COLOR_WATCHLIST,
+        "footer": {
+            "text": (
+                f"Theo dõi {len(updates)} máy • "
+                f"Ngưỡng: ≤ {_fmt_vnd(max_price_vnd)} • "
+                f"Tỷ giá: 1 JPY ≈ {exchange_rate:.2f} VND"
+            )
+        },
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }

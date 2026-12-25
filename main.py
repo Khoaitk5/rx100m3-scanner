@@ -138,6 +138,7 @@ def execute_scan(
                     alerted_sources.add(source_name)
 
     unique_raw = _deduplicate_listings(raw_listings)
+    live_by_key: Dict[str, Listing] = {item.unique_key: item for item in unique_raw}
     logger.info("Tổng số tin thu thập được (sau gộp trùng): %d", len(unique_raw))
 
     # 5. Stage-1 smart filtering (accessories, title/official junk, price cap)
@@ -163,7 +164,28 @@ def execute_scan(
         mercari_scraper.enrich_with_details(candidates)
         to_notify = apply_detail_analysis(candidates, hide_junk=cfg.hide_junk)
 
-    # 8. Notify Discord only when valid new or price-dropped camera listings remain
+    # 8. Build live Watchlist updates for previously-notified items (price/bid/time/over-budget/ended)
+    mercari_ok = "Mercari Japan" not in alerted_sources
+    yahoo_ok = "Yahoo Auctions Japan" not in alerted_sources
+    missing_yahoo_ids = (
+        storage.get_missing_tracked_yahoo_ids(live_by_key) if yahoo_ok else []
+    )
+    yahoo_detail_statuses = (
+        yahoo_scraper.fetch_tracked_statuses(missing_yahoo_ids)
+        if missing_yahoo_ids
+        else {}
+    )
+    watchlist_updates = storage.build_watchlist_updates(
+        live_by_key=live_by_key,
+        yahoo_detail_statuses=yahoo_detail_statuses,
+        exchange_rate=fx.rate,
+        max_price_vnd=cfg.max_price_vnd,
+        closing_soon_hours=cfg.closing_soon_hours,
+        mercari_ok=mercari_ok,
+        yahoo_ok=yahoo_ok,
+    )
+
+    # 9. Notify Discord for new / price-dropped / closing-soon items
     notified_count = 0
     if to_notify:
         logger.info("Có %d tin đạt chuẩn cần gửi thông báo về Discord.", len(to_notify))
@@ -173,20 +195,22 @@ def execute_scan(
             storage.mark_notified(sent)
     else:
         logger.info(
-            "Không có tin mới hoặc tin giảm giá ≥ %.1f%% phù hợp sau khi kiểm tra mô tả. Không gửi Discord để tránh spam.",
+            "Không có tin mới hoặc tin giảm giá ≥ %.1f%% phù hợp sau khi kiểm tra mô tả.",
             cfg.price_drop_threshold_pct,
         )
 
-    # 9. Save updated seen_items.json
+    # 10. Save updated seen_items.json (including refreshed watchlist prices, bids & retired statuses)
     storage.save()
 
-    # 10. Tag user on Discord upon run completion (if DISCORD_MENTION_USER_ID is set)
-    if cfg.discord_mention_user_id:
+    # 11. Tag user on Discord upon run completion + attach live Watchlist Embed
+    if cfg.discord_mention_user_id or watchlist_updates:
         notifier.send_completion_notice(
             total_scraped=len(unique_raw),
             total_notified=notified_count,
             exchange_rate=fx.rate,
+            max_price_vnd=cfg.max_price_vnd,
             source_errors_count=len(source_errors),
+            watchlist_updates=watchlist_updates,
         )
 
     logger.info(

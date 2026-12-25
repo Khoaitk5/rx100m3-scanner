@@ -63,3 +63,25 @@ class Listing:
         if self.source == "yahoo":
             return "Yahoo Auctions Japan"
         return self.source
+
+
+@dataclass
+class TrackedItemUpdate:
+    """Live status snapshot of a previously-notified listing for the Watchlist summary."""
+
+    item_id: str
+    source: str
+    title: str
+    url: str
+    keyword: str
+    status: str  # "closing_soon" | "active" | "over_budget" | "ended" | "sold"
+    current_price_jpy: Optional[int] = None
+    current_price_vnd: Optional[int] = None
+    previous_price_jpy: Optional[int] = None
+    price_delta_jpy: int = 0
+    current_bids: Optional[int] = None
+    previous_bids: Optional[int] = None
+    bids_delta: Optional[int] = None
+    time_left: str = ""
+    end_time_epoch: Optional[int] = None
+
