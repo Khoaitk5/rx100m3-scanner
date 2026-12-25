@@ -144,7 +144,7 @@ def build_listing_embed(listing: Listing, exchange_rate: float) -> dict:
             desc_parts.append(f"> {listing.description_excerpt}")
         fields.append(
             {
-                "name": "📝 Chi tiết từ mô tả sản phẩm",
+                "name": "📝 Mô tả tình trạng (Tiếng Việt)",
                 "value": _truncate("\n".join(desc_parts), 1000),
                 "inline": False,
             }

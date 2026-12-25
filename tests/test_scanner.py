@@ -52,10 +52,15 @@ class TestFilters(unittest.TestCase):
             "SONY DSC-RX100M3 説明書",
             "SONY RX100M3 充電器 アダプター ケーブル",
             "SONY RX100M3 ネックストラップ",
+            "【特価商品】TX2 TZ95 LX100M2 GH7 Panasonic II II III IV V VI VII RX100 A7SIII A7C ZV-1 ZV-E10 A6700",
+            "【特価セール】NinoLite RM-VPR1 対応 リモートシャッター リモートコマンダー",
+            "ソニー(SONY)デジタルカメラCyber-shotDSC-RX100M7/RX100M6/RX100M5/RX100M4/RX100M3/RX100",
+            "ソニー SONY AC-UD10",
+            "SONY VCT-SRG1",
         ]
         for title in accessories:
             with self.subTest(title=title):
-                self.assertTrue(is_accessory(title))
+                self.assertTrue(is_accessory(title, keyword="rx100m3"))
 
     def test_camera_bodies_and_included_bonuses_are_kept(self) -> None:
         cameras = [
@@ -125,7 +130,9 @@ class TestFilters(unittest.TestCase):
             official_condition="やや傷や汚れあり",
             description="電源が入りません。部品取り・ジャンク扱いでお願いします。",
         )
-        kept = apply_detail_analysis([good, hidden_junk], hide_junk=True)
+        kept = apply_detail_analysis(
+            [good, hidden_junk], hide_junk=True, translate_descriptions=False
+        )
         self.assertEqual([x.item_id for x in kept], ["1"])
         self.assertIn("Đẹp", kept[0].condition_label)
         self.assertIn("Đã test hoạt động", kept[0].condition_summary)

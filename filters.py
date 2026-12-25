@@ -101,11 +101,17 @@ ACCESSORY_BLACKLIST: Tuple[str, ...] = (
 STRICT_ACCESSORY_KEYWORDS: Tuple[str, ...] = (
     "NP-BX1",
     "VCT-SGR1",
+    "VCT-SRG1",
+    "RM-VPR1",
+    "AC-UD10",
     "MPK-URX100A",
     "AG-R2",
     "LCJ-RX",
     "BC-TRX",
     "ACC-TRBX",
+    "リモートシャッター",
+    "リモートコマンダー",
+    "レリーズ",
     "ハウジング",
     "元箱のみ",
     "箱のみ",
@@ -357,6 +363,62 @@ def normalize_text(text: str) -> str:
     return unicodedata.normalize("NFKC", text or "").strip()
 
 
+# Distinct camera model tokens used to catch multi-model accessory spam titles
+# (e.g. "RX100M7/RX100M6/RX100M5/RX100M4/RX100M3" or "ZV-1 A7C A7SIII ZV-E10 RX100 A6700")
+_CAMERA_MODEL_TOKENS_RE = re.compile(
+    r"(?:RX100\s*M[1-7]A?|RX100\s*(?:VII|VI|IV|III|II|V)\b|ZV-1[FG]?|ZV-E10|A7[A-Z0-9]{0,4}|"
+    r"A6[0-9]{3}|ILCE-[A-Z0-9-]+|HX[0-9]{2,3}|WX[0-9]{3}|LX100M?2?|TZ95|TX2|GH7|X-T[0-9]{2,3}|X-H1|XF10)",
+    re.IGNORECASE,
+)
+
+# Known model aliases so target-model verification accepts common Japanese variants
+_MODEL_ALIAS_PATTERNS: dict[str, re.Pattern[str]] = {
+    "rx100m3": re.compile(
+        r"RX100\s*(?:M3|MARK\s*3|MARK\s*III|MK3|III|Ⅲ)", re.IGNORECASE
+    ),
+    "rx100m5": re.compile(
+        r"RX100\s*(?:M5A?|MARK\s*5A?|MARK\s*VA?|MK5A?|VA?\b|Ⅴ)", re.IGNORECASE
+    ),
+    "rx100m4": re.compile(
+        r"RX100\s*(?:M4|MARK\s*4|MARK\s*IV|MK4|IV|Ⅳ)", re.IGNORECASE
+    ),
+    "rx100m6": re.compile(
+        r"RX100\s*(?:M6|MARK\s*6|MARK\s*VI|MK6|VI|Ⅵ)", re.IGNORECASE
+    ),
+    "rx100m7": re.compile(
+        r"RX100\s*(?:M7|MARK\s*7|MARK\s*VII|MK7|VII|Ⅶ)", re.IGNORECASE
+    ),
+}
+
+
+def matches_target_keyword(title: str, keyword: str) -> bool:
+    """Verify the listing title actually mentions the target camera model (not just a hidden tag)."""
+    if not keyword:
+        return True
+    norm_title = normalize_text(title)
+    kw_clean = normalize_text(keyword).lower().replace(" ", "")
+    alias_re = _MODEL_ALIAS_PATTERNS.get(kw_clean)
+    if alias_re is not None:
+        return bool(alias_re.search(norm_title))
+    return kw_clean in norm_title.lower().replace(" ", "")
+
+
+def is_multi_model_spam(title: str) -> bool:
+    """Return True if the title lists >= 3 distinct camera models (typical of accessories/dropshippers)."""
+    norm_title = normalize_text(title).upper()
+    # Normalize whitespace inside tokens so "RX100 M3" and "RX100M3" count as one model
+    matches = {
+        re.sub(r"\s+", "", m.group(0))
+        for m in _CAMERA_MODEL_TOKENS_RE.finditer(norm_title)
+    }
+    if len(matches) >= 3:
+        return True
+    # Catch slash-separated RX100 generation lists like "RX100M5/RX100M4/RX100M3" or "RX100M3/M4/M5"
+    if re.search(r"RX100\s*M[1-7]\s*[/／・,]\s*(?:RX100\s*)?M[1-7]", norm_title):
+        return True
+    return False
+
+
 def is_non_camera_category(category: str) -> bool:
     """Check if category metadata clearly indicates a non-camera accessory category."""
     if not category:
@@ -372,17 +434,23 @@ def is_non_camera_category(category: str) -> bool:
         if bad_kw.lower() in norm:
             return True
 
-    # If Yahoo full breadcrumb path is provided (contains "オークション >" or "家電、AV、カメラ >")
-    # and does NOT contain Digital Camera anywhere, reject it (e.g. Books, Accessories, etc.)
-    if ">" in category and ("オークション" in category or "家電、av、カメラ" in norm):
+    # If a full breadcrumb path is provided (Yahoo or Mercari, containing ">")
+    # and does NOT contain Digital Camera anywhere, reject it.
+    if ">" in category:
         return True
 
     return False
 
 
-def is_accessory(title: str, category: str = "") -> bool:
-    """Return True if the listing appears to be an accessory rather than a camera body."""
+def is_accessory(title: str, category: str = "", keyword: str = "") -> bool:
+    """Return True if the listing appears to be an accessory/non-camera rather than the target camera."""
     if is_non_camera_category(category):
+        return True
+
+    if is_multi_model_spam(title):
+        return True
+
+    if keyword and not matches_target_keyword(title, keyword):
         return True
 
     norm_title = normalize_text(title)
@@ -512,12 +580,12 @@ def summarize_description_condition(
     if not description and not official_condition:
         return "", ""
 
-    norm_desc = normalize_text(description)
+    core_desc = _strip_description_disclaimers(description) if description else ""
     highlights: List[str] = []
 
-    if norm_desc:
+    if core_desc:
         for pattern, label in _CONDITION_SIGNALS:
-            if pattern.search(norm_desc) and label not in highlights:
+            if pattern.search(core_desc) and label not in highlights:
                 highlights.append(label)
             if len(highlights) >= 5:
                 break
@@ -525,8 +593,8 @@ def summarize_description_condition(
     # Pick the most informative condition lines from the Japanese description
     excerpt_lines: List[str] = []
     fallback_lines: List[str] = []
-    if norm_desc:
-        for raw_line in norm_desc.splitlines():
+    if core_desc:
+        for raw_line in core_desc.splitlines():
             line = re.sub(r"\s+", " ", raw_line).strip()
             if len(line) < 4:
                 continue
@@ -538,18 +606,22 @@ def summarize_description_condition(
                 fallback_lines.append(line)
 
     chosen = excerpt_lines if excerpt_lines else fallback_lines
-    excerpt = " / ".join(chosen[:4])
-    if len(excerpt) > 220:
-        excerpt = excerpt[:219].rstrip() + "…"
+    excerpt = " / ".join(chosen[:5])
+    if len(excerpt) > 320:
+        excerpt = excerpt[:319].rstrip() + "…"
 
     summary = " • ".join(highlights)
     return summary, excerpt
 
 
 def apply_detail_analysis(
-    listings: Iterable[Listing], hide_junk: bool = True
+    listings: Iterable[Listing],
+    hide_junk: bool = True,
+    translate_descriptions: bool = True,
 ) -> List[Listing]:
-    """Re-evaluate listings after detail-page enrichment (category, junk in description, summary)."""
+    """Re-evaluate listings after detail-page enrichment and translate condition excerpts to Vietnamese."""
+    from translator import translate_ja_to_vi
+
     kept: List[Listing] = []
     dropped_accessory = 0
     dropped_junk = 0
@@ -584,11 +656,14 @@ def apply_detail_analysis(
             dropped_junk += 1
             continue
 
-        summary, excerpt = summarize_description_condition(
+        summary, excerpt_ja = summarize_description_condition(
             item.description, official_condition=item.official_condition
         )
         item.condition_summary = summary
-        item.description_excerpt = excerpt
+        if excerpt_ja and translate_descriptions:
+            item.description_excerpt = translate_ja_to_vi(excerpt_ja)
+        else:
+            item.description_excerpt = excerpt_ja
         kept.append(item)
 
     if dropped_accessory or dropped_junk:
@@ -618,7 +693,7 @@ def filter_and_enrich_listings(
             skipped_invalid += 1
             continue
 
-        if is_accessory(item.title, item.category):
+        if is_accessory(item.title, item.category, keyword=item.keyword):
             skipped_accessory += 1
             continue
 
