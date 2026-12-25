@@ -9,7 +9,11 @@ from typing import Dict, List, Optional, Set
 
 from config import Settings, load_settings
 from exchange import fetch_jpy_to_vnd_rate
-from filters import apply_detail_analysis, filter_and_enrich_listings
+from filters import (
+    apply_detail_analysis,
+    filter_and_enrich_listings,
+    get_search_query_variants,
+)
 from models import Listing, ScraperBlockedError, ScraperError
 from notifier import DiscordNotifier
 from scrapers.mercari import MercariScraper
@@ -108,35 +112,58 @@ def execute_scan(
     alerted_sources: Set[str] = set()
     source_errors: List[str] = []
 
-    # 4. Scrape each source independently (with server-side JPY price cap + small buffer)
+    # 4. Scrape each source independently (expanding Roman-numeral/model variants like rx100iii, rx100v)
     search_max_jpy = int(cfg.max_price_vnd / fx.rate) + 1500
     for source_name, scraper in scrapers:
-        for keyword in cfg.keywords:
-            try:
-                items = scraper.search(keyword, max_price_jpy=search_max_jpy)
-                raw_listings.extend(items)
-            except ScraperBlockedError as exc:
-                msg = str(exc)
-                logger.error("[%s | %s] Bị chặn / CAPTCHA: %s", source_name, keyword, msg)
-                source_errors.append(f"{source_name} ({keyword}): {msg}")
-                if source_name not in alerted_sources:
-                    notifier.send_error_alert(source_name, msg, keyword=keyword)
-                    alerted_sources.add(source_name)
+        blocked_this_source = False
+        for canonical_kw in cfg.keywords:
+            if blocked_this_source:
                 break
-            except ScraperError as exc:
-                msg = str(exc)
-                logger.error("[%s | %s] Lỗi quét sàn: %s", source_name, keyword, msg)
-                source_errors.append(f"{source_name} ({keyword}): {msg}")
-                if source_name not in alerted_sources:
-                    notifier.send_error_alert(source_name, msg, keyword=keyword)
-                    alerted_sources.add(source_name)
-            except Exception as exc:
-                msg = f"Lỗi không mong muốn: {exc}"
-                logger.exception("[%s | %s] %s", source_name, keyword, msg)
-                source_errors.append(f"{source_name} ({keyword}): {msg}")
-                if source_name not in alerted_sources:
-                    notifier.send_error_alert(source_name, msg, keyword=keyword)
-                    alerted_sources.add(source_name)
+            for query_variant in get_search_query_variants(canonical_kw):
+                try:
+                    items = scraper.search(query_variant, max_price_jpy=search_max_jpy)
+                    for it in items:
+                        it.keyword = canonical_kw
+                    raw_listings.extend(items)
+                except ScraperBlockedError as exc:
+                    msg = str(exc)
+                    logger.error(
+                        "[%s | %s] Bị chặn / CAPTCHA: %s",
+                        source_name,
+                        query_variant,
+                        msg,
+                    )
+                    source_errors.append(f"{source_name} ({query_variant}): {msg}")
+                    if source_name not in alerted_sources:
+                        notifier.send_error_alert(
+                            source_name, msg, keyword=query_variant
+                        )
+                        alerted_sources.add(source_name)
+                    blocked_this_source = True
+                    break
+                except ScraperError as exc:
+                    msg = str(exc)
+                    logger.error(
+                        "[%s | %s] Lỗi quét sàn: %s",
+                        source_name,
+                        query_variant,
+                        msg,
+                    )
+                    source_errors.append(f"{source_name} ({query_variant}): {msg}")
+                    if source_name not in alerted_sources:
+                        notifier.send_error_alert(
+                            source_name, msg, keyword=query_variant
+                        )
+                        alerted_sources.add(source_name)
+                except Exception as exc:
+                    msg = f"Lỗi không mong muốn: {exc}"
+                    logger.exception("[%s | %s] %s", source_name, query_variant, msg)
+                    source_errors.append(f"{source_name} ({query_variant}): {msg}")
+                    if source_name not in alerted_sources:
+                        notifier.send_error_alert(
+                            source_name, msg, keyword=query_variant
+                        )
+                        alerted_sources.add(source_name)
 
     unique_raw = _deduplicate_listings(raw_listings)
     live_by_key: Dict[str, Listing] = {item.unique_key: item for item in unique_raw}

@@ -109,6 +109,8 @@ STRICT_ACCESSORY_KEYWORDS: Tuple[str, ...] = (
     "LCJ-RX",
     "BC-TRX",
     "ACC-TRBX",
+    "ハンドグリップ",
+    "ハンドグリプ",
     "リモートシャッター",
     "リモートコマンダー",
     "レリーズ",
@@ -389,6 +391,28 @@ _MODEL_ALIAS_PATTERNS: dict[str, re.Pattern[str]] = {
         r"RX100\s*(?:M7|MARK\s*7|MARK\s*VII|MK7|VII|Ⅶ)", re.IGNORECASE
     ),
 }
+
+# Search query expansions so listings using Roman numerals (RX100 III / RX100V / RX100M5A)
+# are never missed by marketplace search engines.
+_SEARCH_QUERY_EXPANSIONS: dict[str, Tuple[str, ...]] = {
+    "rx100m3": ("rx100m3", "rx100iii"),
+    "rx100m5": ("rx100m5", "rx100v", "rx100m5a"),
+    "rx100m4": ("rx100m4", "rx100iv"),
+    "rx100m6": ("rx100m6", "rx100vi"),
+    "rx100m7": ("rx100m7", "rx100vii"),
+}
+
+
+def get_search_query_variants(keyword: str) -> List[str]:
+    """Return all search query variants for a canonical camera keyword."""
+    cleaned = keyword.strip()
+    if not cleaned:
+        return []
+    key = normalize_text(cleaned).lower().replace(" ", "")
+    variants = _SEARCH_QUERY_EXPANSIONS.get(key)
+    if variants:
+        return list(variants)
+    return [cleaned]
 
 
 def matches_target_keyword(title: str, keyword: str) -> bool:
