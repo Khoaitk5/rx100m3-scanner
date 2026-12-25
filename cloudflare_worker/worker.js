@@ -427,4 +427,14 @@ export default {
 
     return jsonResponse({ error: "Unsupported interaction" }, 400);
   },
+
+  async scheduled(event, env, ctx) {
+    const enabled = await getScannerEnabled(env);
+    if (!enabled) {
+      console.log("Scanner is paused (SCANNER_ENABLED=false). Skipping scheduled trigger.");
+      return;
+    }
+    const ok = await triggerWorkflowDispatch(env);
+    console.log("Cloudflare Cron triggered GitHub Actions workflow_dispatch:", ok);
+  },
 };

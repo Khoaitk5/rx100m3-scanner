@@ -1,10 +1,9 @@
 name: Scan Sony RX100M3 (Mercari & Yahoo Auctions)
 
 on:
-  schedule:
-    # Chạy tự động mỗi 5 tiếng một lần (UTC)
-    - cron: "0 */5 * * *"
-
+  # Lịch tự động mỗi 5 tiếng được kích hoạt chuẩn xác từng giây bởi Cloudflare Worker Cron Trigger
+  # (gọi workflow_dispatch vào 00:00, 05:00, 10:00, 15:00, 20:00 UTC = 07:00, 12:00, 17:00, 22:00, 03:00 giờ VN)
+  # tránh lỗi trễ / bỏ lượt của GitHub Actions free cron.
   workflow_dispatch:
     inputs:
       max_price_vnd:
