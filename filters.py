@@ -109,6 +109,14 @@ STRICT_ACCESSORY_KEYWORDS: Tuple[str, ...] = (
     "LCJ-RX",
     "BC-TRX",
     "ACC-TRBX",
+    "DMW-BLG10",
+    "DMW-BLE9",
+    "DE-A99",
+    "DE-A98",
+    "DMW-AC10",
+    "DMW-DCC11",
+    "DMW-BCSK",
+    "DMW-CT85",
     "ハンドグリップ",
     "ハンドグリプ",
     "リモートシャッター",
@@ -389,11 +397,24 @@ def normalize_text(text: str) -> str:
 # (e.g. "RX100M7/RX100M6/RX100M5/RX100M4/RX100M3" or "ZV-1 A7C A7SIII ZV-E10 RX100 A6700")
 _CAMERA_MODEL_TOKENS_RE = re.compile(
     r"(?:RX100\s*M[1-7]A?|RX100\s*(?:VII|VI|IV|III|II|V)\b|ZV-1[FG]?|ZV-E10|A7[A-Z0-9]{0,4}|"
-    r"A6[0-9]{3}|ILCE-[A-Z0-9-]+|HX[0-9]{2,3}|WX[0-9]{3}|LX100M?2?|TZ95|TX2|GH7|X-T[0-9]{2,3}|X-H1|XF10)",
+    r"A6[0-9]{3}|ILCE-[A-Z0-9-]+|HX[0-9]{2,3}|WX[0-9]{3}|LX100M?2?|TZ95|TZ100|ZS100|TX1\b|TX2\b|GH7|X-T[0-9]{2,3}|X-H1|XF10)",
     re.IGNORECASE,
 )
 
 # Known model aliases so target-model verification accepts common Japanese variants
+_LUMIX_TX1_ALIAS_RE = re.compile(
+    r"(?:DMC-?TX1(?![0-9])|DC-?TX1(?![0-9])|"
+    r"(?:LUMIX|ルミックス|PANASONIC|パナソニック)[^\n]{0,30}(?<![A-Z0-9])TX1(?![0-9])|"
+    r"(?<![A-Z0-9])(?:DMC-?)?(?:TZ100|ZS100)(?![0-9]))",
+    re.IGNORECASE,
+)
+
+# Wrong-brand collision guards (e.g. Casio EX-ZS100 and Sony DSC-TX1 are NOT Panasonic Lumix TX1/ZS100!)
+_TX1_WRONG_BRAND_RE = re.compile(
+    r"(?:CASIO|カシオ|EXILIM|EX-?ZS100|DSC-?TX1|SONY|ソニー|サイバーショット|CYBER-?SHOT)",
+    re.IGNORECASE,
+)
+
 _MODEL_ALIAS_PATTERNS: dict[str, re.Pattern[str]] = {
     "rx100m3": re.compile(
         r"RX100\s*(?:M3|MARK\s*3|MARK\s*III|MK3|III|Ⅲ)", re.IGNORECASE
@@ -410,16 +431,26 @@ _MODEL_ALIAS_PATTERNS: dict[str, re.Pattern[str]] = {
     "rx100m7": re.compile(
         r"RX100\s*(?:M7|MARK\s*7|MARK\s*VII|MK7|VII|Ⅶ)", re.IGNORECASE
     ),
+    "tx1": _LUMIX_TX1_ALIAS_RE,
+    "dmc-tx1": _LUMIX_TX1_ALIAS_RE,
+    "lumixtx1": _LUMIX_TX1_ALIAS_RE,
+    "tz100": _LUMIX_TX1_ALIAS_RE,
+    "zs100": _LUMIX_TX1_ALIAS_RE,
 }
 
-# Search query expansions so listings using Roman numerals (RX100 III / RX100V / RX100M5A)
-# are never missed by marketplace search engines.
+# Search query expansions so listings using Roman numerals or regional names
+# (RX100 III / RX100V / RX100M5A / DMC-TX1 / LUMIX TZ100 / LUMIX ZS100) are never missed.
 _SEARCH_QUERY_EXPANSIONS: dict[str, Tuple[str, ...]] = {
     "rx100m3": ("rx100m3", "rx100iii"),
     "rx100m5": ("rx100m5", "rx100v", "rx100m5a"),
     "rx100m4": ("rx100m4", "rx100iv"),
     "rx100m6": ("rx100m6", "rx100vi"),
     "rx100m7": ("rx100m7", "rx100vii"),
+    "tx1": ("DMC-TX1", "LUMIX TX1", "LUMIX TZ100", "LUMIX ZS100"),
+    "dmc-tx1": ("DMC-TX1", "LUMIX TX1", "LUMIX TZ100", "LUMIX ZS100"),
+    "lumixtx1": ("DMC-TX1", "LUMIX TX1", "LUMIX TZ100", "LUMIX ZS100"),
+    "tz100": ("DMC-TX1", "LUMIX TX1", "LUMIX TZ100", "LUMIX ZS100"),
+    "zs100": ("DMC-TX1", "LUMIX TX1", "LUMIX TZ100", "LUMIX ZS100"),
 }
 
 
@@ -441,16 +472,21 @@ def matches_target_keyword(title: str, keyword: str) -> bool:
         return True
     norm_title = normalize_text(title)
     kw_clean = normalize_text(keyword).lower().replace(" ", "")
+    if kw_clean in ("tx1", "dmc-tx1", "lumixtx1", "tz100", "zs100"):
+        if _TX1_WRONG_BRAND_RE.search(norm_title):
+            return False
     alias_re = _MODEL_ALIAS_PATTERNS.get(kw_clean)
     if alias_re is not None:
         return bool(alias_re.search(norm_title))
     return kw_clean in norm_title.lower().replace(" ", "")
 
 
-# Matches "<camera/model>...用" (e.g. "RX100M3用", "RX100V/IV/RX1RII用", "ソニーRX100用")
+# Matches "<camera/model>...用" (e.g. "RX100M3用", "RX100V/IV/RX1RII用", "DMC-TX1用", "LUMIX TX1用")
 # which unconditionally indicates an accessory MADE FOR the camera, never the camera itself.
 _FOR_MODEL_SUFFIX_RE = re.compile(
-    r"(?:RX100[^\s、。]{0,24}|サイバーショット[^\s、。]{0,16}|CYBER-?SHOT[^\s、。]{0,16})用(?:\b|[\s　【〔(（/／・]|$)",
+    r"(?:RX100[^\s、。]{0,24}|サイバーショット[^\s、。]{0,16}|CYBER-?SHOT[^\s、。]{0,16}|"
+    r"DMC-?TX1[^\s、。]{0,16}|TX1[^\s、。]{0,16}|TZ100[^\s、。]{0,16}|ZS100[^\s、。]{0,16}|"
+    r"LUMIX[^\s、。]{0,16}|ルミックス[^\s、。]{0,16})用(?:\b|[\s　【〔(（/／・]|$)",
     re.IGNORECASE,
 )
 

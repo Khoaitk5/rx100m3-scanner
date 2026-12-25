@@ -77,6 +77,32 @@ class TestFilters(unittest.TestCase):
             with self.subTest(title=title):
                 self.assertFalse(is_accessory(title))
 
+    def test_lumix_tx1_tz100_zs100_matching_and_wrong_brand_exclusion(self) -> None:
+        # Genuine Panasonic Lumix TX1 / TZ100 / ZS100 cameras -> KEPT
+        self.assertFalse(
+            is_accessory("Panasonic パナソニック LUMIX DMC-TX1 ブラック コンパクトデジタルカメラ", keyword="tx1")
+        )
+        self.assertFalse(
+            is_accessory("Panasonic LUMIX DMC-TZ100 1型センサー", keyword="tx1")
+        )
+        self.assertFalse(
+            is_accessory("Panasonic LUMIX DMC-ZS100 Digital Camera", keyword="tx1")
+        )
+        # Casio EX-ZS100 and Sony DSC-TX1 -> REJECTED!
+        self.assertTrue(
+            is_accessory("CASIO カシオ EXILIM EX-ZS100 ブラック", keyword="tx1")
+        )
+        self.assertTrue(
+            is_accessory("SONY Cyber-shot DSC-TX1 デジカメ", keyword="tx1")
+        )
+        # Panasonic battery / TX1用 accessories -> REJECTED!
+        self.assertTrue(
+            is_accessory("DMW-BLG10 互換バッテリー LUMIX DMC-TX1対応", keyword="tx1")
+        )
+        self.assertTrue(
+            is_accessory("Panasonic DMC-TX1用 保護シート", keyword="tx1")
+        )
+
     def test_description_junk_and_negation(self) -> None:
         # Negated defects -> NOT junk
         self.assertFalse(
