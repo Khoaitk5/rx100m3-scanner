@@ -46,10 +46,14 @@ BLOCK_MARKERS = (
 
 EMPTY_RESULT_MARKERS = (
     "no items found",
+    "no results",
+    "couldn't find",
     "出品された商品がありません",
     "該当する商品がありません",
     "見つかりませんでした",
+    "見つかりません",
     "we couldn't find anything",
+    "検索結果 0件",
 )
 
 _ITEM_ID_RE = re.compile(r"/(?:item|shops/product)/([a-zA-Z0-9_-]+)")
@@ -393,6 +397,7 @@ class MercariScraper:
     ) -> tuple[List[Listing], bool]:
         """Navigate to a Mercari search page and extract via API interception + DOM fallback."""
         intercepted_api_items: List[Dict[str, Any]] = []
+        saw_valid_api_search: List[bool] = []
         blocked_api_status: List[int] = []
 
         def _on_response(response: Any) -> None:
@@ -408,9 +413,10 @@ class MercariScraper:
                         content_type = response.headers.get("content-type", "")
                         if "json" in content_type.lower():
                             data = response.json()
-                            items = data.get("items") if isinstance(data, dict) else None
-                            if isinstance(items, list) and items:
-                                intercepted_api_items.extend(items)
+                            if isinstance(data, dict) and isinstance(data.get("items"), list):
+                                saw_valid_api_search.append(True)
+                                if data["items"]:
+                                    intercepted_api_items.extend(data["items"])
             except Exception:
                 pass
 
@@ -485,7 +491,9 @@ class MercariScraper:
                 return [], True
 
             lower_body = body_text.lower()
-            if any(marker in lower_body for marker in EMPTY_RESULT_MARKERS):
+            if saw_valid_api_search or any(
+                marker in lower_body for marker in EMPTY_RESULT_MARKERS
+            ):
                 logger.info("Mercari trả về 0 kết quả cho từ khóa '%s'.", keyword)
                 return [], False
 

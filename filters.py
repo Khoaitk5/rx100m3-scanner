@@ -465,11 +465,10 @@ _SEARCH_QUERY_EXPANSIONS: dict[str, Tuple[str, ...]] = {
     "lumixtx1": ("DMC-TX1", "LUMIX TX1", "LUMIX TZ100", "LUMIX ZS100"),
     "tz100": ("DMC-TX1", "LUMIX TX1", "LUMIX TZ100", "LUMIX ZS100"),
     "zs100": ("DMC-TX1", "LUMIX TX1", "LUMIX TZ100", "LUMIX ZS100"),
-    "lx10": ("DMC-LX9", "LUMIX LX9", "DMC-LX10", "DMC-LX15"),
-    "lx9": ("DMC-LX9", "LUMIX LX9", "DMC-LX10", "DMC-LX15"),
-    "lx15": ("DMC-LX9", "LUMIX LX9", "DMC-LX10", "DMC-LX15"),
-    "dmc-lx9": ("DMC-LX9", "LUMIX LX9", "DMC-LX10", "DMC-LX15"),
-    "lumixlx10": ("DMC-LX9", "LUMIX LX9", "DMC-LX10", "DMC-LX15"),
+    "lx10": ("DMC-LX9", "LUMIX LX9", "DMC-LX10"),
+    "lx9": ("DMC-LX9", "LUMIX LX9", "DMC-LX10"),
+    "dmc-lx9": ("DMC-LX9", "LUMIX LX9", "DMC-LX10"),
+    "lumixlx10": ("DMC-LX9", "LUMIX LX9", "DMC-LX10"),
 }
 
 
